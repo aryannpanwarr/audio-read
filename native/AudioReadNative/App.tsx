@@ -1,24 +1,47 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Alert,
+  BackHandler,
   FlatList,
-  Modal,
   NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
-  Pressable,
+  ScrollView,
   StatusBar,
   StyleSheet,
+  View,
+} from 'react-native';
+import {
+  ActivityIndicator,
+  Appbar,
+  Button,
+  Chip,
+  Dialog,
+  Divider,
+  FAB,
+  Icon,
+  IconButton,
+  List,
+  Menu,
+  Modal,
+  Portal,
+  ProgressBar,
+  RadioButton,
+  Surface,
   Text,
   TextInput,
-  View,
-  useColorScheme,
-} from 'react-native';
+  TouchableRipple,
+  useTheme,
+  type MD3Theme,
+} from 'react-native-paper';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import EpubView from './src/EpubView';
 import PdfView from './src/PdfView';
 import VoicePicker, {TtsVoice} from './src/VoicePicker';
+import {paletteFor, type Palette} from './src/theme';
+import CropEditor from './src/CropEditor';
+import {cropOf, describeCrop, type PageCrop} from './src/crop';
 
 type EpubChapter = {
   uri: string;
@@ -71,6 +94,11 @@ type LibraryBook = {
   lastPosition: number;
   lastChapter?: number;
   folderId?: string | null;
+  /** PDF page crop (see src/crop.ts), fractions of the page. */
+  cropTop?: number;
+  cropBottom?: number;
+  cropLeft?: number;
+  cropRight?: number;
 };
 
 type Folder = {
@@ -88,8 +116,16 @@ type SpeechTiming = {
   wordCount: number;
 };
 
+type Engine = 'kokoro' | 'system';
+
 type SystemTtsModule = {
   initialize(): Promise<InitResult>;
+  /** The saved voice choice; the bundled Kokoro voice unless the user picked another. */
+  getEngine(): Promise<Engine>;
+  /** Switch voice. Kokoro loads its model here and rejects if it cannot. */
+  setEngine(engine: Engine): Promise<Engine>;
+  /** Start generating the next sentence while this one plays (Kokoro only). */
+  prefetch(text: string, speed: number): void;
   speak(text: string, voiceName: string | null, speed: number): Promise<SpeakResult>;
   stop(): Promise<void>;
   startPlaybackSession(): Promise<void>;
@@ -309,6 +345,11 @@ function normalizeForSpeech(input: string): {text: string; map: number[]} {
 }
 
 // Music-player style clock: H:MM:SS once past an hour, otherwise M:SS.
+/** What is actually spoken for a sentence read from [start]. */
+function speechFor(text: string, start: number) {
+  return normalizeForSpeech(text.slice(start).trimStart());
+}
+
 function formatClock(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
   const h = Math.floor(seconds / 3600);
@@ -352,9 +393,10 @@ function formatTotalLength(seconds: number) {
 }
 
 function App() {
-  const dark = useColorScheme() === 'dark';
-  const colors = dark ? darkColors : lightColors;
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const theme = useTheme();
+  const dark = theme.dark;
+  const colors = useMemo(() => paletteFor(theme, dark), [theme, dark]);
+  const styles = useMemo(() => makeStyles(theme, colors), [theme, colors]);
   const insets = useSafeAreaInsets();
 
   const [library, setLibrary] = useState<LibraryBook[]>([]);
@@ -380,12 +422,17 @@ function App() {
   const [lineSpacing, setLineSpacing] = useState(1);
   const [ready, setReady] = useState<InitResult | null>(null);
   const [voiceIndex, setVoiceIndex] = useState(0);
+  const [engine, setEngineState] = useState<Engine>('system');
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Library ready');
   const [activeWordCount, setActiveWordCount] = useState(0);
   const [showVoices, setShowVoices] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [showCrop, setShowCrop] = useState(false);
+  // While a PDF's pages and word boxes load: show a spinner, never the plain-text
+  // fallback (which flashed up before the pages appeared).
+  const [pdfLoading, setPdfLoading] = useState(false);
   // True while the foreground media session/notification is live. Stays true across a
   // pause so the Spotify-style notification persists (paused, resumable from there).
   const [sessionActive, setSessionActive] = useState(false);
@@ -597,17 +644,37 @@ function App() {
     return info;
   }, []);
 
+  /** Switch voice; if Kokoro will not load, stay on the device voice and say so. */
+  const chooseEngine = useCallback(async (next: Engine) => {
+    if (next === 'kokoro') setStatus('Loading natural voice...');
+    try {
+      const active = await SystemTts.setEngine(next);
+      setEngineState(active);
+      setStatus(active === 'kokoro' ? 'Natural voice ready' : 'Device voice ready');
+      recordLog(`ui engine ${active}`);
+    } catch (error) {
+      setEngineState('system');
+      setStatus('Natural voice unavailable · using device voice');
+      recordLog(`ui engine kokoro failed ${describeError(error)}`);
+    }
+  }, []);
+
   useEffect(() => {
     recordLog('reader app mounted');
     void Promise.resolve().then(refreshLibrary);
-    void Promise.resolve().then(ensureReady).catch(error => recordLog(`tts init failed ${describeError(error)}`));
-    void Promise.resolve().then(requestBackgroundPermission);
+    void Promise.resolve()
+      .then(ensureReady)
+      .then(() => SystemTts.getEngine())
+      .then(chooseEngine)
+      .catch(error => recordLog(`tts init failed ${describeError(error)}`));
+    // Background playback permission is asked for on first play, not at launch:
+    // opening Android settings before the user has done anything is jarring.
     if (Platform.OS === 'android' && Platform.Version >= 33) {
       void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(error => {
         recordLog(`notification permission request failed ${describeError(error)}`);
       });
     }
-  }, [ensureReady]);
+  }, [ensureReady, chooseEngine]);
 
   useEffect(() => {
     const emitter = new NativeEventEmitter(NativeModules.SystemTts);
@@ -785,6 +852,10 @@ function App() {
       // PDF: prefer the native glyph-boxed sentence list so the on-page highlight lines
       // up exactly with what TTS reads; fall back to the plain-text splitter on failure.
       if (book.kind === 'pdf') {
+        setSentences([]);
+        sentencesRef.current = [];
+        setPdfLoading(true);
+        setStatus('Opening PDF...');
         try {
           const boxed = await DocumentReader.getPdfSentenceBoxes(book.id);
           if (boxed.length) {
@@ -798,11 +869,13 @@ function App() {
             setStatus('Ready to read');
             recordLog(`ui pdf sentence boxes count=${boxed.length}`);
             await loadPdfManifest(book);
+            setPdfLoading(false);
             return;
           }
         } catch (error) {
           recordLog(`ui pdf sentence boxes failed ${describeError(error)}`);
         }
+        setPdfLoading(false);
       }
       const parsed = splitSentences(text);
       setSentences(parsed);
@@ -897,6 +970,66 @@ function App() {
     }
   };
 
+  const activeBook = library.find(b => b.id === activeBookId) ?? null;
+  const pdfCrop = useMemo(() => (activeBook ? cropOf(activeBook) : null), [activeBook]);
+
+  /**
+   * Save a new page crop and re-read the PDF with it. Paragraph numbers change
+   * when text is cropped away, so the reader's place is found again by text.
+   */
+  const applyCrop = async (crop: PageCrop) => {
+    setShowCrop(false);
+    if (!activeBookId) return;
+    try {
+      if (playing) {
+        playGeneration++;
+        await SystemTts.stop();
+        setPlaying(false);
+        clearWordProgress();
+      }
+      setBusy(true);
+      setStatus('Applying crop...');
+      const updated = await DocumentReader.updateLibraryDocument(activeBookId, {
+        cropTop: crop.top,
+        cropBottom: crop.bottom,
+        cropLeft: crop.left,
+        cropRight: crop.right,
+      });
+      updateBookInState(updated);
+      const before = pdfBoxes[currentRef.current];
+      const boxed = await DocumentReader.getPdfSentenceBoxes(activeBookId);
+      const parsed = boxed.map((b, id) => ({id, text: b.text}));
+      // Cropping never moves text, so the same place is the first paragraph at or
+      // after the old one's page and position. (Text matching could jump to an
+      // earlier short paragraph like "The".)
+      // On multi-column pages, prefer the same column: y alone would land in the
+      // first column whenever the reader was in the second.
+      type Box = {page: number; rects: PdfRect[]};
+      const top = (b: Box) => b.rects[0]?.y ?? 0;
+      const sameColumn = (a1: Box, b1: Box) => {
+        const r = a1.rects[0];
+        const q = b1.rects[0];
+        return !!r && !!q && r.x < q.x + q.w && q.x < r.x + r.w;
+      };
+      const after = (b: Box) =>
+        !!before && (b.page > before.page || (b.page === before.page && top(b) >= top(before) - 0.005));
+      let index = before ? boxed.findIndex(b => after(b) && (b.page > before.page || sameColumn(b, before))) : -1;
+      if (index < 0 && before) index = boxed.findIndex(after);
+      if (index < 0) index = Math.min(parsed.length - 1, currentRef.current);
+      setSentences(parsed);
+      sentencesRef.current = parsed;
+      setPdfBoxes(boxed.map(b => ({page: b.page, rects: b.rects, words: b.words})));
+      setCurrent(Math.max(0, index));
+      persistProgress(Math.max(0, index));
+      setStatus('Crop applied');
+      recordLog(`ui crop applied ${JSON.stringify(crop)} units=${parsed.length} index=${index}`);
+    } catch (error) {
+      Alert.alert('Could not apply crop', describeError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const persistProgress = (index: number) => {
     if (!activeBookId) return;
     void DocumentReader.updateLibraryDocument(activeBookId, {lastPosition: index})
@@ -953,9 +1086,7 @@ function App() {
         const safeStart = Math.max(0, Math.min(sentence.text.length, requestedStart));
         const leadingWhitespace = sentence.text.slice(safeStart).match(/^\s*/)?.[0].length ?? 0;
         updateActiveWordBase(safeStart + leadingWhitespace);
-        const {text: speakText, map: speechMap} = normalizeForSpeech(
-          sentence.text.slice(safeStart).trimStart(),
-        );
+        const {text: speakText, map: speechMap} = speechFor(sentence.text, safeStart);
         speechMapRef.current = speechMap;
         if (speakText.length < 2) {
           index += 1;
@@ -963,7 +1094,16 @@ function App() {
         }
         setStatus(`Reading ${index + 1} of ${segment.length}`);
         recordLog(`ui reading sentence=${index} chars=${speakText.length}`);
-        await SystemTts.speak(speakText, selectedVoice, speed);
+        const speaking = SystemTts.speak(speakText, selectedVoice, speed);
+        // Kokoro generates the next sentence while this one plays. Same text as
+        // its own speak() will send, or the prefetch is wasted; and none for a
+        // sentence the loop will skip or where the chapter sleep timer stops.
+        const next = segment[index + 1];
+        if (engine === 'kokoro' && next && !(sleepEndOfChapterRef.current && isHeading(next.text))) {
+          const nextText = speechFor(next.text, 0).text;
+          if (nextText.length >= 2) SystemTts.prefetch(nextText, speed);
+        }
+        await speaking;
         if (token !== playGeneration) return;
         index += 1;
       }
@@ -1104,10 +1244,17 @@ function App() {
     return () => clearInterval(id);
   }, [sleepDeadline, playing, clearSleepTimer]);
 
-  const previewVoice = useCallback(async (voice: TtsVoice) => {
+  const previewVoice = useCallback(async (voice: TtsVoice | null) => {
     try {
       await ensureReady();
       await SystemTts.stop();
+      await chooseEngine(voice ? 'system' : 'kokoro');
+      if (!voice) {
+        void SystemTts.speak('This is a preview of the natural reading voice.', null, 1).catch(error =>
+          recordLog(`ui voice preview failed ${describeError(error)}`),
+        );
+        return;
+      }
       recordLog(`ui voice preview ${voice.name}`);
       void SystemTts.speak(
         'This is a preview of the selected reading voice.',
@@ -1117,7 +1264,28 @@ function App() {
     } catch (error) {
       recordLog(`ui voice preview failed ${describeError(error)}`);
     }
-  }, [ensureReady]);
+  }, [ensureReady, chooseEngine]);
+
+  // Android's back button: leave the reader, a folder or a selection before
+  // leaving the app. (Open sheets and dialogs handle back themselves.)
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (view === 'reader') {
+        setView('library');
+        return true;
+      }
+      if (selection) {
+        setSelection(null);
+        return true;
+      }
+      if (currentFolderId) {
+        setCurrentFolderId(null);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [view, selection, currentFolderId]);
 
   const handlePdfError = useCallback((message: string) => recordLog(`pdf view ${message}`), []);
   const handleEpubError = useCallback((message: string) => recordLog(`epub view ${message}`), []);
@@ -1146,16 +1314,15 @@ function App() {
   };
 
   const renderSentenceItem = ({item}: {item: Sentence}) => (
-    <Pressable onPress={() => skipTo(item.id)}>
-      <Text
-        style={[
-          styles.sentence,
-          {fontSize: 19 * fontScale, lineHeight: 32 * lineSpacing},
-          item.id === current && styles.currentSentence,
-        ]}>
-        {renderSentence(item)}
-      </Text>
-    </Pressable>
+    <Text
+      onPress={() => skipTo(item.id)}
+      style={[
+        styles.sentence,
+        {fontSize: 19 * fontScale, lineHeight: 32 * lineSpacing},
+        item.id === current && styles.currentSentence,
+      ]}>
+      {renderSentence(item)}
+    </Text>
   );
 
   const bookProgress = (book: LibraryBook) =>
@@ -1165,34 +1332,29 @@ function App() {
 
   const renderBookItem = ({item}: {item: LibraryBook}) => {
     const selected = selection?.kind === 'book' && selection.book.id === item.id;
+    const percent = bookProgress(item);
     return (
-      <Pressable
-        style={({pressed}) => [
-          styles.bookRow,
-          selected && styles.rowSelected,
-          pressed && styles.pressed,
-        ]}
+      <TouchableRipple
+        style={[styles.listRow, selected && styles.listRowSelected]}
         onPress={() => openLibraryBook(item)}
         onLongPress={() => setSelection({kind: 'book', book: item})}
-        delayLongPress={350}>
-        <View style={styles.bookCover}>
-          <Text style={styles.bookCoverKind}>{item.kind.toUpperCase()}</Text>
-        </View>
-        <View style={styles.bookInfo}>
-          <Text style={styles.bookTitle} numberOfLines={2}>
-            {item.title}
-          </Text>
-          <Text style={styles.bookMeta} numberOfLines={1}>
-            {item.sentenceCount} sections · {bookProgress(item)}% read
-          </Text>
-          <View style={styles.bookProgressTrack}>
-            <View style={[styles.bookProgressFill, {width: `${bookProgress(item)}%`}]} />
+        delayLongPress={350}
+        borderless>
+        <View style={styles.bookRow}>
+          <View style={styles.bookIcon}>
+            <Icon source={KIND_ICONS[item.kind] ?? KIND_ICONS.text} size={26} color={theme.colors.onSurfaceVariant} />
           </View>
-          <Text style={styles.localPill} numberOfLines={1}>
-            Local system voice
-          </Text>
+          <View style={styles.bookInfo}>
+            <Text variant="titleMedium" numberOfLines={2}>
+              {item.title}
+            </Text>
+            <Text variant="bodySmall" style={styles.muted} numberOfLines={1}>
+              {item.kind.toUpperCase()} · {percent > 0 ? `${percent}% read` : 'Not started'}
+            </Text>
+            <ProgressBar progress={percent / 100} style={styles.bookProgress} />
+          </View>
         </View>
-      </Pressable>
+      </TouchableRipple>
     );
   };
 
@@ -1200,31 +1362,20 @@ function App() {
     const count = library.filter(b => b.folderId === folder.id).length;
     const selected = selection?.kind === 'folder' && selection.folder.id === folder.id;
     return (
-      <Pressable
+      <List.Item
         key={folder.id}
-        style={({pressed}) => [
-          styles.folderRow,
-          selected && styles.rowSelected,
-          pressed && styles.pressed,
-        ]}
+        title={folder.name}
+        titleNumberOfLines={1}
+        description={`${count} ${count === 1 ? 'book' : 'books'}`}
+        style={[styles.listRow, selected && styles.listRowSelected]}
+        left={props => <List.Icon {...props} icon="folder-outline" />}
+        right={props => <List.Icon {...props} icon="chevron-right" />}
         onPress={() => {
           setSelection(null);
           setCurrentFolderId(folder.id);
         }}
         onLongPress={() => setSelection({kind: 'folder', folder})}
-        delayLongPress={350}>
-        <View style={styles.folderIcon}>
-          <Text style={styles.folderIconText}>📁</Text>
-        </View>
-        <View style={styles.bookInfo}>
-          <Text style={styles.bookTitle} numberOfLines={1}>
-            {folder.name}
-          </Text>
-          <Text style={styles.bookMeta} numberOfLines={1}>
-            {count} {count === 1 ? 'item' : 'items'}
-          </Text>
-        </View>
-      </Pressable>
+      />
     );
   };
 
@@ -1246,279 +1397,212 @@ function App() {
     }, 100);
   };
 
+  const voicePicker = (
+    <VoicePicker
+      visible={showVoices}
+      voices={voices}
+      selectedIndex={voiceIndex}
+      kokoroSelected={engine === 'kokoro'}
+      onSelectKokoro={() => void chooseEngine('kokoro')}
+      onSelect={index => {
+        setVoiceIndex(index);
+        void chooseEngine('system');
+      }}
+      onPreview={previewVoice}
+      onClose={() => {
+        void SystemTts.stop();
+        setShowVoices(false);
+      }}
+    />
+  );
+
+  const statusBar = (
+    <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
+  );
+
   if (view === 'library') {
     const currentFolder = folders.find(f => f.id === currentFolderId) ?? null;
     const visibleFolders = currentFolderId ? [] : folders;
     const visibleBooks = library.filter(b => (b.folderId ?? null) === currentFolderId);
     return (
       <SafeAreaView style={styles.screen} edges={['top']}>
-        <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={colors.bg} />
+        {statusBar}
         {selection ? (
-          <View style={[styles.libraryHeader, styles.actionBar]}>
-            <Pressable
-              style={({pressed}) => [styles.kebabButton, pressed && styles.pressed]}
-              onPress={() => setSelection(null)}
-              hitSlop={10}>
-              <Text style={styles.actionBarClose}>✕</Text>
-            </Pressable>
-            <Text style={[styles.title, styles.actionBarTitle]} numberOfLines={1}>
-              {selection.kind === 'book' ? selection.book.title : selection.folder.name}
-            </Text>
+          <Appbar.Header statusBarHeight={0} style={styles.selectionBar}>
+            <Appbar.Action icon="close" accessibilityLabel="Cancel" onPress={() => setSelection(null)} />
+            <Appbar.Content
+              title={selection.kind === 'book' ? selection.book.title : selection.folder.name}
+              titleStyle={styles.selectionTitle}
+            />
             {selection.kind === 'book' ? (
-              <Pressable
-                style={({pressed}) => [styles.actionIcon, pressed && styles.pressed]}
+              <Appbar.Action
+                icon="folder-move-outline"
+                accessibilityLabel="Move to folder"
                 onPress={() => setMoveBook(selection.book)}
-                hitSlop={8}>
-                <Text style={styles.actionIconText}>📁</Text>
-              </Pressable>
+              />
             ) : null}
-            <Pressable
-              style={({pressed}) => [styles.actionIcon, pressed && styles.pressed]}
-              onPress={() =>
-                selection.kind === 'book'
-                  ? void deleteBook(selection.book)
-                  : deleteFolderNow(selection.folder)
-              }
+            <Appbar.Action
+              icon="delete-outline"
+              accessibilityLabel="Delete"
               disabled={busy || playing}
-              hitSlop={8}>
-              <Text style={styles.actionIconText}>🗑</Text>
-            </Pressable>
-          </View>
+              onPress={() =>
+                selection.kind === 'book' ? void deleteBook(selection.book) : deleteFolderNow(selection.folder)
+              }
+            />
+          </Appbar.Header>
         ) : (
-          <View style={styles.libraryHeader}>
-            <View style={styles.headerTitleRow}>
-              {currentFolder ? (
-                <Pressable
-                  style={({pressed}) => [styles.backButton, pressed && styles.pressed]}
-                  onPress={() => setCurrentFolderId(null)}
-                  hitSlop={8}>
-                  <Text style={styles.backButtonText}>‹</Text>
-                </Pressable>
-              ) : null}
-              <View style={styles.headerText}>
-                <Text style={styles.title} numberOfLines={1}>
-                  {currentFolder ? currentFolder.name : 'Audio Read'}
-                </Text>
-                <Text style={styles.subtitle}>
-                  {currentFolder ? 'Folder' : 'Library'}
-                </Text>
-              </View>
-            </View>
-            <Pressable style={({pressed}) => [styles.kebabButton, pressed && styles.pressed]} onPress={() => setShowMenu(true)} hitSlop={10}>
-              <Text style={styles.kebabText}>⋮</Text>
-            </Pressable>
-          </View>
+          <Appbar.Header statusBarHeight={0} style={styles.appbar}>
+            {currentFolder ? <Appbar.BackAction onPress={() => setCurrentFolderId(null)} /> : null}
+            <Appbar.Content title={currentFolder ? currentFolder.name : 'Audio Read'} titleStyle={styles.appTitle} />
+            <Appbar.Action icon="account-voice" accessibilityLabel="Voice" onPress={() => setShowVoices(true)} />
+            <Menu
+              visible={showMenu}
+              onDismiss={() => setShowMenu(false)}
+              anchorPosition="bottom"
+              anchor={
+                <Appbar.Action icon="dots-vertical" accessibilityLabel="More" onPress={() => setShowMenu(true)} />
+              }>
+              <Menu.Item
+                leadingIcon="folder-plus-outline"
+                title="New folder"
+                onPress={() => {
+                  setShowMenu(false);
+                  setNewFolderName('');
+                  setShowNewFolder(true);
+                }}
+              />
+              <Menu.Item
+                leadingIcon="file-document-outline"
+                title="Export logs"
+                onPress={() => {
+                  setShowMenu(false);
+                  void exportLogs();
+                }}
+              />
+            </Menu>
+          </Appbar.Header>
         )}
 
         <FlatList
           data={visibleBooks}
           keyExtractor={item => item.id}
           renderItem={renderBookItem}
-          contentContainerStyle={styles.libraryContent}
+          contentContainerStyle={[styles.libraryContent, {paddingBottom: 96 + insets.bottom}]}
           ListHeaderComponent={
             visibleFolders.length ? (
-              <View style={styles.folderList}>{visibleFolders.map(renderFolderItem)}</View>
+              <View>
+                {visibleFolders.map(renderFolderItem)}
+                {visibleBooks.length ? <Divider style={styles.sectionDivider} /> : null}
+              </View>
             ) : null
           }
           ListEmptyComponent={
-            visibleFolders.length ? (
-              <View style={styles.folderHint}>
-                <Text style={styles.emptyText}>
-                  No loose books here. Open a folder, or import a document.
-                </Text>
-              </View>
-            ) : (
+            visibleFolders.length ? null : (
               <View style={styles.emptyState}>
-                <Text style={styles.emptyTitle}>
-                  {currentFolder ? 'This folder is empty' : 'No books yet'}
+                <Icon source="bookshelf" size={56} color={theme.colors.onSurfaceVariant} />
+                <Text variant="titleLarge" style={styles.emptyTitle}>
+                  {currentFolder ? 'This folder is empty' : 'Your library is empty'}
                 </Text>
-                <Text style={styles.emptyText}>
-                  Import a PDF, EPUB, or TXT file{currentFolder ? ' to add it here.' : ' to add it to your library.'}
+                <Text variant="bodyMedium" style={[styles.muted, styles.emptyText]}>
+                  Add a PDF, EPUB or text file and Audio Read will read it aloud.
                 </Text>
-                <Pressable style={({pressed}) => [styles.emptyButton, pressed && styles.pressed]} onPress={openDocument} disabled={busy}>
-                  <Text style={styles.openButtonText}>Import document</Text>
-                </Pressable>
               </View>
             )
           }
         />
 
-        <View style={[styles.libraryFooter, {paddingBottom: 14 + insets.bottom}]}>
-          <Text style={styles.status} numberOfLines={2}>
-            {status}
-          </Text>
-        </View>
+        <FAB
+          icon="plus"
+          label="Add book"
+          style={[styles.fab, {bottom: 16 + insets.bottom}]}
+          onPress={openDocument}
+          disabled={busy}
+        />
 
-        <Modal
-          visible={showMenu}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setShowMenu(false)}>
-          <Pressable style={styles.menuBackdrop} onPress={() => setShowMenu(false)}>
-            <Pressable style={[styles.menuPanel, {top: insets.top + 56}]} onPress={() => {}}>
-              <Pressable
-                style={({pressed}) => [styles.menuItem, pressed && styles.pressed]}
-                onPress={() => {
-                  setShowMenu(false);
-                  void openDocument();
-                }}
-                disabled={busy}>
-                <Text style={styles.menuItemText}>Import</Text>
-              </Pressable>
-              <View style={styles.menuDivider} />
-              <Pressable
-                style={({pressed}) => [styles.menuItem, pressed && styles.pressed]}
-                onPress={() => {
-                  setShowMenu(false);
-                  setNewFolderName('');
-                  setShowNewFolder(true);
-                }}>
-                <Text style={styles.menuItemText}>New folder</Text>
-              </Pressable>
-              <View style={styles.menuDivider} />
-              <Pressable
-                style={({pressed}) => [styles.menuItem, pressed && styles.pressed]}
-                onPress={() => {
-                  setShowMenu(false);
-                  setShowVoices(true);
-                }}
-                disabled={voices.length === 0}>
-                <Text style={[styles.menuItemText, voices.length === 0 && styles.disabled]}>
-                  Voice
-                </Text>
-              </Pressable>
-              <View style={styles.menuDivider} />
-              <Pressable
-                style={({pressed}) => [styles.menuItem, pressed && styles.pressed]}
-                onPress={() => {
-                  setShowMenu(false);
-                  void exportLogs();
-                }}>
-                <Text style={styles.menuItemText}>Logs</Text>
-              </Pressable>
-            </Pressable>
-          </Pressable>
-        </Modal>
-
-        <Modal
-          visible={showNewFolder}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setShowNewFolder(false)}>
-          <Pressable style={styles.menuBackdrop} onPress={() => setShowNewFolder(false)}>
-            <Pressable style={styles.dialog} onPress={() => {}}>
-              <Text style={styles.dialogTitle}>New folder</Text>
+        <Portal>
+          <Dialog visible={showNewFolder} onDismiss={() => setShowNewFolder(false)}>
+            <Dialog.Title>New folder</Dialog.Title>
+            <Dialog.Content>
               <TextInput
-                style={styles.dialogInput}
-                placeholder="Folder name"
-                placeholderTextColor={colors.muted}
+                mode="outlined"
+                label="Name"
                 value={newFolderName}
                 onChangeText={setNewFolderName}
                 autoFocus
                 onSubmitEditing={() => void createFolderNow()}
               />
-              <View style={styles.dialogActions}>
-                <Pressable
-                  style={({pressed}) => [styles.dialogButton, pressed && styles.pressed]}
-                  onPress={() => setShowNewFolder(false)}>
-                  <Text style={styles.dialogButtonText}>Cancel</Text>
-                </Pressable>
-                <Pressable
-                  style={({pressed}) => [
-                    styles.dialogButton,
-                    styles.dialogButtonPrimary,
-                    pressed && styles.pressed,
-                  ]}
-                  onPress={() => void createFolderNow()}>
-                  <Text style={styles.dialogButtonPrimaryText}>Create</Text>
-                </Pressable>
-              </View>
-            </Pressable>
-          </Pressable>
-        </Modal>
+            </Dialog.Content>
+            <Dialog.Actions>
+              <Button onPress={() => setShowNewFolder(false)}>Cancel</Button>
+              <Button onPress={() => void createFolderNow()}>Create</Button>
+            </Dialog.Actions>
+          </Dialog>
 
-        <Modal
-          visible={moveBook != null}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setMoveBook(null)}>
-          <Pressable style={styles.menuBackdrop} onPress={() => setMoveBook(null)}>
-            <Pressable style={styles.dialog} onPress={() => {}}>
-              <Text style={styles.dialogTitle} numberOfLines={1}>
-                {`Move “${moveBook?.title ?? ''}”`}
-              </Text>
-              <Pressable
-                style={({pressed}) => [styles.moveRow, pressed && styles.pressed]}
-                onPress={() => moveBook && void moveBookTo(moveBook, null)}>
-                <Text style={styles.moveRowIcon}>🏠</Text>
-                <Text style={styles.menuItemText}>Library (root)</Text>
-                {(moveBook?.folderId ?? null) === null ? (
-                  <Text style={styles.moveCheck}>✓</Text>
-                ) : null}
-              </Pressable>
-              {folders.map(folder => (
-                <Pressable
-                  key={folder.id}
-                  style={({pressed}) => [styles.moveRow, pressed && styles.pressed]}
-                  onPress={() => moveBook && void moveBookTo(moveBook, folder.id)}>
-                  <Text style={styles.moveRowIcon}>🗀</Text>
-                  <Text style={styles.menuItemText} numberOfLines={1}>
-                    {folder.name}
-                  </Text>
-                  {moveBook?.folderId === folder.id ? (
-                    <Text style={styles.moveCheck}>✓</Text>
-                  ) : null}
-                </Pressable>
-              ))}
-              {folders.length === 0 ? (
-                <Text style={styles.emptyText}>No folders yet. Create one first.</Text>
-              ) : null}
-            </Pressable>
-          </Pressable>
-        </Modal>
+          <Dialog visible={moveBook != null} onDismiss={() => setMoveBook(null)}>
+            <Dialog.Title>Move to</Dialog.Title>
+            <Dialog.ScrollArea style={styles.moveList}>
+              <ScrollView>
+                {[{id: null as string | null, name: 'Library'}, ...folders].map(target => (
+                  <List.Item
+                    key={target.id ?? 'root'}
+                    title={target.name}
+                    left={props => <List.Icon {...props} icon={target.id ? 'folder-outline' : 'bookshelf'} />}
+                    right={() => (
+                      <RadioButton.Android
+                        value={target.id ?? 'root'}
+                        status={(moveBook?.folderId ?? null) === target.id ? 'checked' : 'unchecked'}
+                        onPress={() => moveBook && void moveBookTo(moveBook, target.id)}
+                      />
+                    )}
+                    onPress={() => moveBook && void moveBookTo(moveBook, target.id)}
+                  />
+                ))}
+              </ScrollView>
+            </Dialog.ScrollArea>
+            <Dialog.Actions>
+              <Button onPress={() => setMoveBook(null)}>Cancel</Button>
+            </Dialog.Actions>
+          </Dialog>
+        </Portal>
 
-        <VoicePicker
-          visible={showVoices}
-          voices={voices}
-          selectedIndex={voiceIndex}
-          colors={colors}
-          onSelect={setVoiceIndex}
-          onPreview={previewVoice}
-          onClose={() => {
-            void SystemTts.stop();
-            setShowVoices(false);
-          }}
-        />
+        {voicePicker}
       </SafeAreaView>
     );
   }
 
+  const playedFraction = totalSeconds > 0 ? Math.min(1, elapsedSeconds / totalSeconds) : 0;
+
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
-      <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={colors.bg} />
-      <View style={styles.header}>
-        <Pressable style={({pressed}) => [styles.backButton, pressed && styles.pressed]} onPress={() => setView('library')} disabled={busy && !playing}>
-          <Text style={styles.backButtonText}>‹</Text>
-        </Pressable>
-        <View style={styles.headerText}>
-          <Text style={styles.readerTitle} numberOfLines={1}>
-            {documentTitle || 'Reader'}
-          </Text>
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {documentKind.toUpperCase()} · {formatTotalLength(totalSeconds)}
-          </Text>
-        </View>
-        <Pressable style={({pressed}) => [styles.kebabButton, pressed && styles.pressed]} onPress={() => setShowMenu(true)} hitSlop={10}>
-          <Text style={styles.kebabText}>⋮</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, {width: `${progress}%`}]} />
-      </View>
+      {statusBar}
+      <Appbar.Header statusBarHeight={0} style={styles.appbar}>
+        <Appbar.BackAction onPress={() => setView('library')} disabled={busy && !playing} />
+        <Appbar.Content
+          title={
+            <View>
+              <Text variant="titleMedium" numberOfLines={1}>
+                {documentTitle || 'Reader'}
+              </Text>
+              <Text variant="bodySmall" style={styles.muted} numberOfLines={1}>
+                {documentKind.toUpperCase()} · {formatTotalLength(totalSeconds)}
+              </Text>
+            </View>
+          }
+        />
+        <Appbar.Action icon="account-voice" accessibilityLabel="Voice" onPress={() => setShowVoices(true)} />
+        <Appbar.Action icon="tune-variant" accessibilityLabel="Reading settings" onPress={() => setShowMenu(true)} />
+      </Appbar.Header>
+      <ProgressBar progress={progress / 100} style={styles.readerProgress} />
 
       <View style={styles.readerBody}>
-        {documentKind === 'epub' && epubHtml ? (
+        {documentKind === 'pdf' && pdfLoading ? (
+          <View style={styles.loading}>
+            <ActivityIndicator />
+            <Text variant="bodyMedium" style={styles.muted}>
+              Opening PDF…
+            </Text>
+          </View>
+        ) : documentKind === 'epub' && epubHtml ? (
           <EpubView
             html={epubHtml}
             baseUrl={epubBaseUrl}
@@ -1537,6 +1621,7 @@ function App() {
             bookId={activeBookId}
             pageCount={pageCount}
             currentPage={pdfCurrentPage}
+            crop={pdfCrop ?? undefined}
             activeBox={activePdfBox}
             activeWordStart={activeWordStart}
             activeWordIndex={activeWordCount - 1}
@@ -1556,7 +1641,7 @@ function App() {
                 for (const o of onPage) {
                   const rects = o.b!.rects;
                   const cy =
-                    rects.reduce((s, r) => s + (r.y + r.h / 2), 0) /
+                    rects.reduce((sum, r) => sum + (r.y + r.h / 2), 0) /
                     Math.max(1, rects.length);
                   const d = Math.abs(cy - ny);
                   if (d < bestD) {
@@ -1591,894 +1676,404 @@ function App() {
         )}
       </View>
 
-      <View style={[styles.bottomBar, {paddingBottom: 14 + insets.bottom}]}>
-        <View style={styles.playerTrack}>
-          <View
-            style={[
-              styles.playerFill,
-              {
-                width: `${
-                  totalSeconds > 0
-                    ? Math.min(100, (elapsedSeconds / totalSeconds) * 100)
-                    : 0
-                }%`,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.playerThumb,
-              {
-                left: `${
-                  totalSeconds > 0
-                    ? Math.min(100, (elapsedSeconds / totalSeconds) * 100)
-                    : 0
-                }%`,
-              },
-            ]}
-          />
-        </View>
+      <Surface elevation={2} style={[styles.player, {paddingBottom: 8 + insets.bottom}]}>
+        <ProgressBar progress={playedFraction} style={styles.playerProgress} />
         <View style={styles.timeRow}>
-          <Text style={styles.timeText}>{formatClock(elapsedSeconds)}</Text>
-          <Text style={[styles.status, styles.statusFlex]} numberOfLines={1}>
+          <Text variant="labelMedium" style={styles.time}>
+            {formatClock(elapsedSeconds)}
+          </Text>
+          <Text variant="labelMedium" style={[styles.muted, styles.status]} numberOfLines={1}>
             {status}
           </Text>
-          <Text style={[styles.timeText, styles.timeTextRight]}>{formatClock(totalSeconds)}</Text>
+          <Text variant="labelMedium" style={[styles.time, styles.timeRight]}>
+            {formatClock(totalSeconds)}
+          </Text>
         </View>
-
-        {sleepActive ? (
-          <Pressable
-            style={({pressed}) => [styles.sleepIndicator, pressed && styles.pressed]}
-            onPress={() => setShowMenu(true)}
-            hitSlop={6}>
-            <Text style={styles.sleepIndicatorText}>🌙 Sleep · {sleepLabel}</Text>
-          </Pressable>
-        ) : null}
-
         <View style={styles.controls}>
-          <Pressable
-            style={({pressed}) => [styles.iconButton, pressed && styles.pressed]}
+          <Chip compact style={styles.sideChip} onPress={() => setShowMenu(true)} accessibilityLabel="Speed">
+            {`${speed.toFixed(1)}×`}
+          </Chip>
+          <IconButton
+            icon="skip-previous"
+            size={30}
+            accessibilityLabel="Previous"
             onPress={() => skipTo(current - 1)}
-            disabled={(busy && !playing) || current === 0}>
-            <Text style={styles.iconButtonText}>‹</Text>
-          </Pressable>
-          <Pressable
-            style={({pressed}) => [
-              styles.playButton,
-              pressed && styles.pressed,
-              busy && !playing && styles.disabled,
-            ]}
+            disabled={(busy && !playing) || current === 0}
+          />
+          <FAB
+            icon={playing ? 'pause' : 'play'}
+            accessibilityLabel={playing ? 'Pause' : 'Play'}
+            // While a book is opening, Paper's own disabled colours apply; forcing
+            // onPrimary there made the icon vanish into the disabled background.
+            style={busy && !playing ? undefined : styles.playFab}
+            color={busy && !playing ? undefined : theme.colors.onPrimary}
+            loading={busy && !playing}
             onPress={playPause}
-            disabled={busy && !playing}>
-            <Text style={styles.playButtonIcon}>{playing ? '❚❚' : '▶'}</Text>
-          </Pressable>
-          <Pressable
-            style={({pressed}) => [styles.iconButton, pressed && styles.pressed]}
+            disabled={busy && !playing}
+          />
+          <IconButton
+            icon="skip-next"
+            size={30}
+            accessibilityLabel="Next"
             onPress={() => skipTo(current + 1)}
-            disabled={(busy && !playing) || current >= sentences.length - 1}>
-            <Text style={styles.iconButtonText}>›</Text>
-          </Pressable>
+            disabled={(busy && !playing) || current >= sentences.length - 1}
+          />
+          <Chip
+            compact
+            icon={sleepActive ? 'sleep' : 'timer-outline'}
+            style={styles.sideChip}
+            onPress={() => setShowMenu(true)}
+            accessibilityLabel="Sleep timer">
+            {sleepActive ? sleepLabel : 'Sleep'}
+          </Chip>
         </View>
-      </View>
+      </Surface>
 
-      <Modal
-        visible={showMenu}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowMenu(false)}>
-        <Pressable style={styles.menuBackdrop} onPress={() => setShowMenu(false)}>
-          <Pressable style={[styles.menuPanel, styles.menuPanelWide, {top: insets.top + 56}]} onPress={() => {}}>
-            <View style={styles.optionBox}>
-              <Text style={styles.optionLabel}>Text size</Text>
-              <View style={styles.stepperRow}>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setFontScale(s => Math.max(0.8, Number((s - 0.1).toFixed(1))))}>
-                  <Text style={styles.stepperText}>A-</Text>
-                </Pressable>
-                <Text style={styles.optionValue}>{Math.round(fontScale * 100)}%</Text>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setFontScale(s => Math.min(1.8, Number((s + 0.1).toFixed(1))))}>
-                  <Text style={styles.stepperText}>A+</Text>
-                </Pressable>
-              </View>
-            </View>
-            <View style={styles.optionBox}>
-              <Text style={styles.optionLabel}>Speed</Text>
-              <View style={styles.stepperRow}>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setSpeed(Math.max(0.7, Number((speed - 0.1).toFixed(1))))}
-                  disabled={playing}>
-                  <Text style={[styles.stepperText, playing && styles.disabled]}>-</Text>
-                </Pressable>
-                <Text style={styles.optionValue}>{speed.toFixed(1)}x</Text>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setSpeed(Math.min(1.8, Number((speed + 0.1).toFixed(1))))}
-                  disabled={playing}>
-                  <Text style={[styles.stepperText, playing && styles.disabled]}>+</Text>
-                </Pressable>
-              </View>
-            </View>
-            <View style={styles.optionBox}>
-              <Text style={styles.optionLabel}>Line spacing</Text>
-              <View style={styles.stepperRow}>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setLineSpacing(s => Math.max(0.8, Number((s - 0.1).toFixed(1))))}>
-                  <Text style={styles.stepperText}>-</Text>
-                </Pressable>
-                <Text style={styles.optionValue}>{Math.round(lineSpacing * 100)}%</Text>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setLineSpacing(s => Math.min(2.2, Number((s + 0.1).toFixed(1))))}>
-                  <Text style={styles.stepperText}>+</Text>
-                </Pressable>
-              </View>
-            </View>
-            <View style={[styles.optionBox, styles.optionBoxColumn]}>
-              <View style={styles.sleepHeaderRow}>
-                <Text style={styles.optionLabel}>Sleep timer</Text>
-                {sleepActive ? (
-                  <Text style={styles.sleepValue}>{sleepLabel}</Text>
-                ) : null}
-              </View>
-              <View style={styles.sleepChipRow}>
-                {SLEEP_OPTIONS.map(option => {
-                  const selected =
-                    option.minutes == null && option.endOfChapter
-                      ? sleepEndOfChapter
-                      : option.minutes == null
-                        ? !sleepActive
-                        : sleepMinutes === option.minutes;
-                  return (
-                    <Pressable
-                      key={option.label}
-                      style={({pressed}) => [
-                        styles.sleepChip,
-                        selected && styles.sleepChipActive,
-                        pressed && styles.pressed,
-                      ]}
-                      onPress={() =>
-                        armSleepTimer(option.minutes, Boolean(option.endOfChapter))
-                      }>
-                      <Text
-                        style={[
-                          styles.sleepChipText,
-                          selected && styles.sleepChipTextActive,
-                        ]}>
-                        {option.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <Portal>
+        <Modal
+          visible={showMenu}
+          onDismiss={() => setShowMenu(false)}
+          contentContainerStyle={[styles.sheet, {paddingBottom: 16 + insets.bottom}]}>
+          <View style={styles.sheetHandle} />
+          <Text variant="titleLarge" style={styles.sheetTitle}>
+            Reading settings
+          </Text>
+          {documentKind === 'pdf' && pdfCrop ? (
+            <List.Item
+              title="Crop pages"
+              description={describeCrop(pdfCrop)}
+              left={props => <List.Icon {...props} icon="crop" />}
+              right={props => <List.Icon {...props} icon="chevron-right" />}
+              style={styles.sheetItem}
+              onPress={() => {
+                setShowMenu(false);
+                setShowCrop(true);
+              }}
+            />
+          ) : null}
+          <Stepper
+            label="Speed"
+            value={`${speed.toFixed(1)}×`}
+            note={playing ? 'Pause to change' : undefined}
+            onMinus={() => setSpeed(Math.max(0.7, Number((speed - 0.1).toFixed(1))))}
+            onPlus={() => setSpeed(Math.min(1.8, Number((speed + 0.1).toFixed(1))))}
+            disabled={playing}
+          />
+          <Stepper
+            label="Text size"
+            value={`${Math.round(fontScale * 100)}%`}
+            onMinus={() => setFontScale(v => Math.max(0.8, Number((v - 0.1).toFixed(1))))}
+            onPlus={() => setFontScale(v => Math.min(1.8, Number((v + 0.1).toFixed(1))))}
+          />
+          <Stepper
+            label="Line spacing"
+            value={`${Math.round(lineSpacing * 100)}%`}
+            onMinus={() => setLineSpacing(v => Math.max(0.8, Number((v - 0.1).toFixed(1))))}
+            onPlus={() => setLineSpacing(v => Math.min(2.2, Number((v + 0.1).toFixed(1))))}
+          />
+          <Divider style={styles.sheetDivider} />
+          <View style={styles.sleepHeader}>
+            <Text variant="titleSmall">Sleep timer</Text>
+            {sleepActive ? (
+              <Text variant="labelLarge" style={styles.muted}>
+                {sleepLabel}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.chipRow}>
+            {SLEEP_OPTIONS.map(option => {
+              const selected =
+                option.minutes == null && option.endOfChapter
+                  ? sleepEndOfChapter
+                  : option.minutes == null
+                    ? !sleepActive
+                    : sleepMinutes === option.minutes;
+              return (
+                <Chip
+                  key={option.label}
+                  selected={selected}
+                  showSelectedOverlay
+                  onPress={() => armSleepTimer(option.minutes, Boolean(option.endOfChapter))}>
+                  {option.label}
+                </Chip>
+              );
+            })}
+          </View>
+        </Modal>
+      </Portal>
+
+      {voicePicker}
+      {showCrop && documentKind === 'pdf' && activeBookId && pdfCrop ? (
+        <CropEditor
+          bookId={activeBookId}
+          pageCount={pageCount}
+          startPage={pdfCurrentPage}
+          crop={pdfCrop}
+          onApply={crop => void applyCrop(crop)}
+          onDismiss={() => setShowCrop(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
 
-const lightColors = {
-  bg: '#f4f2ec',
-  surface: '#ffffff',
-  surface2: '#e9ece6',
-  text: '#1c2322',
-  muted: '#6b746f',
-  border: '#dfe3dc',
-  accent: '#0f766e',
-  accent2: '#b45309',
-  accentText: '#ffffff',
-  highlight: '#fef3c7',
-  shadow: 0.1,
+const KIND_ICONS: Record<string, string> = {
+  epub: 'book-open-page-variant-outline',
+  pdf: 'file-pdf-box',
+  text: 'text-box-outline',
 };
 
-const darkColors = {
-  bg: '#0e1110',
-  surface: '#181d1b',
-  surface2: '#27302d',
-  text: '#f4f6f2',
-  muted: '#a7b0ac',
-  border: '#2c3431',
-  accent: '#2dd4bf',
-  accent2: '#f59e0b',
-  accentText: '#06211e',
-  highlight: '#4a3d18',
-  shadow: 0.45,
-};
+/** A labelled − value + row for the settings sheet. */
+function Stepper({
+  label,
+  value,
+  note,
+  onMinus,
+  onPlus,
+  disabled,
+}: {
+  label: string;
+  value: string;
+  note?: string;
+  onMinus: () => void;
+  onPlus: () => void;
+  disabled?: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={stepperStyles.row}>
+      <View style={stepperStyles.label}>
+        <Text variant="bodyLarge">{label}</Text>
+        {note ? (
+          <Text variant="bodySmall" style={{color: theme.colors.onSurfaceVariant}}>
+            {note}
+          </Text>
+        ) : null}
+      </View>
+      <IconButton icon="minus" mode="outlined" size={18} onPress={onMinus} disabled={disabled} accessibilityLabel={`Less ${label}`} />
+      <Text variant="labelLarge" style={stepperStyles.value}>
+        {value}
+      </Text>
+      <IconButton icon="plus" mode="outlined" size={18} onPress={onPlus} disabled={disabled} accessibilityLabel={`More ${label}`} />
+    </View>
+  );
+}
 
-function makeStyles(colors: typeof lightColors) {
+const stepperStyles = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 2,
+  },
+  label: {
+    flex: 1,
+  },
+  value: {
+    minWidth: 48,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+});
+
+function makeStyles(theme: MD3Theme, colors: Palette) {
+  const c = theme.colors;
   return StyleSheet.create({
     screen: {
       flex: 1,
-      backgroundColor: colors.bg,
+      backgroundColor: c.background,
     },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingHorizontal: 18,
-      paddingTop: 12,
-      paddingBottom: 12,
-      backgroundColor: colors.surface,
-      borderBottomColor: colors.border,
-      borderBottomWidth: 1,
+    appbar: {
+      backgroundColor: c.background,
     },
-    libraryHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: 18,
-      paddingTop: 16,
-      paddingBottom: 14,
-      backgroundColor: colors.surface,
-      borderBottomColor: colors.border,
-      borderBottomWidth: 1,
+    appTitle: {
+      fontWeight: '500',
     },
-    headerText: {
-      flex: 1,
+    selectionBar: {
+      backgroundColor: c.secondaryContainer,
     },
-    title: {
-      color: colors.text,
-      fontSize: 22,
-      fontWeight: '800',
-    },
-    readerTitle: {
-      color: colors.text,
+    selectionTitle: {
       fontSize: 18,
-      fontWeight: '800',
     },
-    subtitle: {
-      color: colors.muted,
-      fontSize: 13,
-      marginTop: 2,
-    },
-    openButton: {
-      backgroundColor: colors.accent,
-      paddingHorizontal: 16,
-      minHeight: 40,
-      borderRadius: 8,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    openButtonText: {
-      color: colors.accentText,
-      fontSize: 15,
-      fontWeight: '800',
-    },
-    progressTrack: {
-      height: 4,
-      backgroundColor: colors.surface2,
-    },
-    progressFill: {
-      height: 4,
-      backgroundColor: colors.accent2,
+    muted: {
+      color: c.onSurfaceVariant,
     },
     libraryContent: {
-      padding: 14,
-      paddingBottom: 110,
-      gap: 10,
+      paddingHorizontal: 8,
+      paddingTop: 4,
+      flexGrow: 1,
+    },
+    listRow: {
+      borderRadius: 16,
+      marginVertical: 2,
+    },
+    listRowSelected: {
+      backgroundColor: c.secondaryContainer,
     },
     bookRow: {
       flexDirection: 'row',
-      gap: 12,
-      minHeight: 116,
-      borderRadius: 16,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
-      backgroundColor: colors.surface,
-      padding: 12,
-      shadowColor: '#000',
-      shadowOpacity: colors.shadow,
-      shadowRadius: 10,
-      shadowOffset: {width: 0, height: 4},
-      elevation: 3,
-    },
-    bookCover: {
-      width: 72,
-      borderRadius: 10,
-      backgroundColor: colors.surface2,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
       alignItems: 'center',
-      justifyContent: 'center',
-    },
-    bookCoverKind: {
-      color: colors.accent,
-      fontSize: 12,
-      fontWeight: '900',
-      letterSpacing: 1,
-    },
-    pressed: {
-      opacity: 0.62,
-    },
-    rowSelected: {
-      borderColor: colors.accent,
-      borderWidth: 2,
-    },
-    actionBar: {
-      gap: 8,
-    },
-    actionBarClose: {
-      color: colors.text,
-      fontSize: 20,
-      fontWeight: '800',
-    },
-    actionBarTitle: {
-      flex: 1,
-      fontSize: 17,
-    },
-    actionIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 21,
-      backgroundColor: colors.surface2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    actionIconText: {
-      fontSize: 18,
-    },
-    headerTitleRow: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-    },
-    folderList: {
-      gap: 10,
-      marginBottom: 10,
-    },
-    folderHint: {
-      paddingVertical: 18,
-      paddingHorizontal: 8,
-    },
-    folderRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      borderRadius: 16,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
-      backgroundColor: colors.surface,
-      padding: 12,
-      shadowColor: '#000',
-      shadowOpacity: colors.shadow,
-      shadowRadius: 10,
-      shadowOffset: {width: 0, height: 4},
-      elevation: 3,
-    },
-    folderIcon: {
-      width: 48,
-      height: 48,
-      borderRadius: 12,
-      backgroundColor: colors.surface2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    folderIconText: {
-      fontSize: 24,
-    },
-    bookActions: {
-      justifyContent: 'center',
-      gap: 8,
-    },
-    rowIconButton: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface2,
-    },
-    rowIconText: {
-      color: colors.muted,
-      fontSize: 19,
-      lineHeight: 22,
-      fontWeight: '700',
-    },
-    dialog: {
-      position: 'absolute',
-      left: 24,
-      right: 24,
-      top: '32%',
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
-      padding: 18,
-      gap: 14,
-      shadowColor: '#000',
-      shadowOpacity: 0.35,
-      shadowRadius: 18,
-      shadowOffset: {width: 0, height: 8},
-      elevation: 14,
-    },
-    dialogTitle: {
-      color: colors.text,
-      fontSize: 17,
-      fontWeight: '800',
-    },
-    dialogInput: {
-      borderRadius: 10,
-      borderColor: colors.border,
-      borderWidth: 1,
-      backgroundColor: colors.bg,
-      color: colors.text,
+      gap: 16,
       paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 16,
-    },
-    dialogActions: {
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-      gap: 10,
-    },
-    dialogButton: {
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      borderRadius: 10,
-    },
-    dialogButtonText: {
-      color: colors.muted,
-      fontSize: 15,
-      fontWeight: '700',
-    },
-    dialogButtonPrimary: {
-      backgroundColor: colors.accent,
-    },
-    dialogButtonPrimaryText: {
-      color: colors.accentText,
-      fontSize: 15,
-      fontWeight: '800',
-    },
-    moveRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
       paddingVertical: 12,
-      paddingHorizontal: 6,
     },
-    moveRowIcon: {
-      fontSize: 18,
-      width: 24,
-      textAlign: 'center',
-    },
-    moveCheck: {
-      marginLeft: 'auto',
-      color: colors.accent,
-      fontSize: 16,
-      fontWeight: '900',
+    bookIcon: {
+      width: 48,
+      height: 64,
+      borderRadius: 8,
+      backgroundColor: c.surfaceVariant,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     bookInfo: {
       flex: 1,
       minWidth: 0,
-      justifyContent: 'center',
-      gap: 6,
+      gap: 4,
     },
-    bookTitle: {
-      color: colors.text,
-      fontSize: 17,
-      lineHeight: 22,
-      fontWeight: '800',
+    bookProgress: {
+      height: 3,
+      borderRadius: 2,
+      marginTop: 6,
+      backgroundColor: c.surfaceVariant,
     },
-    bookMeta: {
-      color: colors.muted,
-      fontSize: 12,
-      fontVariant: ['tabular-nums'],
-    },
-    bookProgressTrack: {
-      height: 5,
-      borderRadius: 3,
-      overflow: 'hidden',
-      backgroundColor: colors.surface2,
-    },
-    bookProgressFill: {
-      height: 5,
-      backgroundColor: colors.accent2,
-    },
-    localPill: {
-      alignSelf: 'flex-start',
-      maxWidth: '100%',
-      overflow: 'hidden',
-      color: colors.accent,
-      backgroundColor: colors.surface2,
-      borderRadius: 999,
-      paddingHorizontal: 10,
-      paddingVertical: 3,
-      fontSize: 11,
-      fontWeight: '800',
-      letterSpacing: 0.2,
-    },
-    deleteButton: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface2,
-    },
-    deleteButtonText: {
-      color: colors.muted,
-      fontSize: 22,
-      lineHeight: 24,
-      fontWeight: '700',
+    sectionDivider: {
+      marginVertical: 8,
+      marginHorizontal: 12,
     },
     emptyState: {
-      minHeight: 420,
-      justifyContent: 'center',
+      flex: 1,
       alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 40,
       gap: 12,
-      paddingHorizontal: 22,
     },
     emptyTitle: {
-      color: colors.text,
-      fontSize: 24,
-      fontWeight: '900',
-      textAlign: 'center',
+      marginTop: 8,
     },
     emptyText: {
-      color: colors.muted,
-      fontSize: 15,
-      lineHeight: 22,
       textAlign: 'center',
     },
-    emptyButton: {
-      marginTop: 6,
-      minHeight: 46,
-      borderRadius: 8,
-      paddingHorizontal: 18,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.accent,
-    },
-    libraryFooter: {
+    fab: {
       position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      padding: 14,
-      paddingBottom: 18,
-      backgroundColor: colors.surface,
-      borderTopLeftRadius: 22,
-      borderTopRightRadius: 22,
-      borderTopColor: colors.border,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      gap: 10,
-      shadowColor: '#000',
-      shadowOpacity: colors.shadow,
-      shadowRadius: 16,
-      shadowOffset: {width: 0, height: -4},
-      elevation: 12,
+      right: 16,
+    },
+    moveList: {
+      maxHeight: 360,
+      paddingHorizontal: 0,
+    },
+    readerProgress: {
+      height: 2,
+      backgroundColor: 'transparent',
     },
     readerBody: {
       flex: 1,
     },
+    loading: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+    },
     readerContent: {
-      padding: 22,
-      paddingBottom: 230,
+      paddingHorizontal: 20,
+      paddingTop: 16,
+      paddingBottom: 48,
       gap: 10,
     },
     sentence: {
-      color: colors.text,
-      fontSize: 19,
-      lineHeight: 32,
+      color: c.onSurface,
       borderRadius: 6,
       paddingHorizontal: 4,
       paddingVertical: 2,
     },
     currentSentence: {
       backgroundColor: colors.highlight,
-      color: colors.text,
-      fontWeight: '700',
-    },
-    backButton: {
-      width: 42,
-      height: 42,
-      borderRadius: 21,
-      backgroundColor: colors.surface2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    backButtonText: {
-      color: colors.text,
-      fontSize: 32,
-      lineHeight: 36,
     },
     spokenWord: {
-      color: colors.accent,
-      backgroundColor: colors.surface,
-      fontWeight: '900',
+      backgroundColor: colors.highlightWord,
     },
-    bottomBar: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      paddingHorizontal: 18,
-      paddingTop: 16,
-      paddingBottom: 18,
-      backgroundColor: colors.surface,
-      borderTopLeftRadius: 22,
-      borderTopRightRadius: 22,
-      borderTopColor: colors.border,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      gap: 10,
-      shadowColor: '#000',
-      shadowOpacity: colors.shadow,
-      shadowRadius: 16,
-      shadowOffset: {width: 0, height: -4},
-      elevation: 12,
+    player: {
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      paddingTop: 12,
+      paddingHorizontal: 16,
     },
-    status: {
-      color: colors.muted,
-      fontSize: 12,
-      textAlign: 'center',
+    playerProgress: {
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: c.surfaceVariant,
     },
     timeRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-    },
-    timeText: {
-      color: colors.text,
-      fontSize: 12,
-      fontWeight: '700',
-      fontVariant: ['tabular-nums'],
-      minWidth: 52,
-    },
-    timeTextRight: {
-      textAlign: 'right',
-    },
-    statusFlex: {
-      flex: 1,
-    },
-    kebabButton: {
-      width: 42,
-      height: 42,
-      borderRadius: 21,
-      backgroundColor: colors.surface2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    kebabText: {
-      color: colors.text,
-      fontSize: 26,
-      lineHeight: 28,
-      fontWeight: '900',
-    },
-    menuBackdrop: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.35)',
-    },
-    menuPanel: {
-      position: 'absolute',
-      right: 12,
-      minWidth: 170,
-      borderRadius: 16,
-      backgroundColor: colors.surface,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
-      paddingVertical: 6,
-      shadowColor: '#000',
-      shadowOpacity: 0.3,
-      shadowRadius: 12,
-      shadowOffset: {width: 0, height: 6},
-      elevation: 8,
-    },
-    menuPanelWide: {
-      minWidth: 240,
-      paddingVertical: 8,
-      paddingHorizontal: 8,
+      marginTop: 6,
       gap: 8,
     },
-    menuItem: {
-      paddingHorizontal: 16,
-      paddingVertical: 13,
+    time: {
+      minWidth: 52,
+      fontVariant: ['tabular-nums'],
+      color: c.onSurfaceVariant,
     },
-    menuItemText: {
-      color: colors.text,
-      fontSize: 16,
-      fontWeight: '700',
+    timeRight: {
+      textAlign: 'right',
     },
-    menuDivider: {
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: colors.border,
-      marginHorizontal: 12,
+    status: {
+      flex: 1,
+      textAlign: 'center',
     },
     controls: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
-      gap: 22,
+      justifyContent: 'space-between',
+      marginTop: 4,
     },
-    iconButton: {
-      width: 52,
-      height: 52,
-      borderRadius: 26,
-      backgroundColor: colors.surface2,
-      alignItems: 'center',
+    sideChip: {
+      minWidth: 72,
       justifyContent: 'center',
     },
-    iconButtonText: {
-      color: colors.text,
-      fontSize: 32,
-      lineHeight: 36,
+    playFab: {
+      borderRadius: 28,
+      backgroundColor: c.primary,
     },
-    playButton: {
-      width: 66,
-      height: 66,
-      borderRadius: 33,
-      backgroundColor: colors.accent,
-      alignItems: 'center',
-      justifyContent: 'center',
-      shadowColor: colors.accent,
-      shadowOpacity: 0.45,
-      shadowRadius: 12,
-      shadowOffset: {width: 0, height: 5},
-      elevation: 6,
-    },
-    playButtonIcon: {
-      color: colors.accentText,
-      fontWeight: '900',
-      fontSize: 22,
-      includeFontPadding: false,
-    },
-    playerTrack: {
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: colors.surface2,
-      marginBottom: 12,
-    },
-    playerFill: {
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: colors.accent,
-    },
-    playerThumb: {
+    sheet: {
       position: 'absolute',
-      top: -4,
-      marginLeft: -6,
-      width: 12,
-      height: 12,
-      borderRadius: 6,
-      backgroundColor: colors.accent,
-      shadowColor: colors.accent,
-      shadowOpacity: 0.5,
-      shadowRadius: 4,
-      elevation: 3,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: c.elevation.level1,
+      borderTopLeftRadius: 28,
+      borderTopRightRadius: 28,
+      paddingTop: 8,
     },
-    optionsRow: {
-      flexDirection: 'row',
-      gap: 8,
+    sheetHandle: {
+      alignSelf: 'center',
+      width: 32,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: c.outlineVariant,
+      marginBottom: 8,
     },
-    optionBox: {
-      flex: 1,
-      borderColor: colors.border,
-      borderWidth: 1,
-      borderRadius: 8,
-      paddingHorizontal: 10,
+    sheetTitle: {
+      paddingHorizontal: 24,
       paddingVertical: 8,
-      backgroundColor: colors.bg,
     },
-    optionLabel: {
-      color: colors.muted,
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 1,
-      textTransform: 'uppercase',
-      textAlign: 'center',
-      marginBottom: 4,
+    sheetItem: {
+      paddingLeft: 12,
     },
-    optionValue: {
-      color: colors.text,
-      fontWeight: '800',
-      fontSize: 13,
-      minWidth: 62,
-      textAlign: 'center',
+    sheetDivider: {
+      marginVertical: 12,
     },
-    stepperRow: {
-      minHeight: 28,
+    sleepHeader: {
       flexDirection: 'row',
-      alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 8,
+      paddingHorizontal: 24,
+      marginBottom: 8,
     },
-    stepperText: {
-      color: colors.accent,
-      fontSize: 22,
-      fontWeight: '900',
-      minWidth: 24,
-      textAlign: 'center',
-    },
-    optionBoxColumn: {
-      flexBasis: '100%',
-    },
-    sleepHeaderRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginBottom: 6,
-    },
-    sleepValue: {
-      color: colors.accent,
-      fontSize: 12,
-      fontWeight: '800',
-    },
-    sleepChipRow: {
+    chipRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 6,
-    },
-    sleepChip: {
-      borderColor: colors.border,
-      borderWidth: 1,
-      borderRadius: 999,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      backgroundColor: colors.surface,
-    },
-    sleepChipActive: {
-      backgroundColor: colors.accent,
-      borderColor: colors.accent,
-    },
-    sleepChipText: {
-      color: colors.text,
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    sleepChipTextActive: {
-      color: colors.accentText,
-    },
-    sleepIndicator: {
-      alignSelf: 'center',
-      marginTop: 6,
-      marginBottom: 2,
-      paddingHorizontal: 12,
-      paddingVertical: 4,
-      borderRadius: 999,
-      backgroundColor: colors.surface2,
-    },
-    sleepIndicatorText: {
-      color: colors.accent,
-      fontSize: 12,
-      fontWeight: '800',
-    },
-    logButton: {
-      width: 58,
-      borderRadius: 8,
-      backgroundColor: colors.surface2,
-      borderColor: colors.border,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    logButtonWide: {
-      minHeight: 42,
-      borderRadius: 8,
-      backgroundColor: colors.bg,
-      borderColor: colors.border,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    logButtonText: {
-      color: colors.accent,
-      fontSize: 13,
-      fontWeight: '800',
-    },
-    meta: {
-      color: colors.muted,
-      textAlign: 'center',
-      fontSize: 12,
-      fontVariant: ['tabular-nums'],
-    },
-    disabled: {
-      opacity: 0.45,
+      gap: 8,
+      paddingHorizontal: 24,
     },
   });
 }

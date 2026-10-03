@@ -11,6 +11,8 @@ import {
   Text,
   View,
 } from 'react-native';
+import type {Palette} from './theme';
+import {isCropped, type PageCrop} from './crop';
 
 type RenderedPage = {
   uri: string;
@@ -40,15 +42,9 @@ type PdfViewProps = {
   activeBox?: PdfBox | null;
   activeWordStart?: number;
   activeWordIndex?: number;
-  colors: {
-    bg: string;
-    surface: string;
-    surface2: string;
-    text: string;
-    muted: string;
-    border: string;
-    accent2: string;
-  };
+  colors: Palette;
+  /** Margins skipped on every page; shown dimmed so it is clear what is not read. */
+  crop?: PageCrop;
   onSeekToPoint: (page: number, nx: number, ny: number) => void;
   onError?: (message: string) => void;
 };
@@ -68,6 +64,7 @@ function PdfPage({
   activeWordStart,
   activeWordIndex,
   colors,
+  crop,
   onTap,
   onError,
 }: {
@@ -79,6 +76,7 @@ function PdfPage({
   activeWordStart?: number;
   activeWordIndex?: number;
   colors: PdfViewProps['colors'];
+  crop?: PageCrop;
   onTap?: (nx: number, ny: number) => void;
   onError?: (message: string) => void;
 }) {
@@ -109,15 +107,10 @@ function PdfPage({
         styles.pageWrap,
         {
           backgroundColor: colors.surface,
-          borderColor: active ? colors.accent2 : colors.border,
-          borderWidth: active ? 3 : StyleSheet.hairlineWidth,
+          borderColor: colors.border,
+          borderWidth: StyleSheet.hairlineWidth,
         },
       ]}>
-      {active ? (
-        <View style={[styles.readingBadge, {backgroundColor: colors.accent2}]}>
-          <Text style={styles.readingBadgeText}>▶ Reading</Text>
-        </View>
-      ) : null}
       {page ? (
         <Pressable
           onPress={e => {
@@ -133,6 +126,7 @@ function PdfPage({
               style={{width: displayWidth, height}}
               resizeMode="contain"
             />
+            {crop && isCropped(crop) ? <CropShade crop={crop} width={displayWidth} height={height} /> : null}
             {active && activeBox ? (
               <>
                 {activeBox.rects.map((r, i) =>
@@ -190,7 +184,7 @@ function PdfPage({
           {failed ? (
             <Text style={{color: colors.muted}}>Page {pageIndex + 1} unavailable</Text>
           ) : (
-            <ActivityIndicator color={colors.accent2} />
+            <ActivityIndicator color={colors.accent} />
           )}
         </View>
       )}
@@ -198,6 +192,21 @@ function PdfPage({
         {pageIndex + 1} / {total}
       </Text>
     </View>
+  );
+}
+
+/** Dims the cropped margins of a page. */
+export function CropShade({crop, width, height}: {crop: PageCrop; width: number; height: number}) {
+  const band = (style: object) => <View pointerEvents="none" style={[styles.shade, style]} />;
+  const innerTop = crop.top * height;
+  const innerHeight = Math.max(0, height * (1 - crop.top - crop.bottom));
+  return (
+    <>
+      {band({left: 0, top: 0, width, height: innerTop})}
+      {band({left: 0, top: height - crop.bottom * height, width, height: crop.bottom * height})}
+      {band({left: 0, top: innerTop, width: crop.left * width, height: innerHeight})}
+      {band({left: width - crop.right * width, top: innerTop, width: crop.right * width, height: innerHeight})}
+    </>
   );
 }
 
@@ -209,6 +218,7 @@ function PdfView({
   activeWordStart,
   activeWordIndex,
   colors,
+  crop,
   onSeekToPoint,
   onError,
 }: PdfViewProps) {
@@ -242,7 +252,7 @@ function PdfView({
         activeBox && activeBox.rects[0]
           ? `${activeBox.rects[0].y},${activeBox.rects.length}`
           : ''
-      }:${activeWordStart ?? -1}:${activeWordIndex ?? -1}`}
+      }:${activeWordStart ?? -1}:${activeWordIndex ?? -1}:${crop ? Object.values(crop).join(',') : ''}`}
       keyExtractor={index => String(index)}
       style={{backgroundColor: colors.bg}}
       contentContainerStyle={styles.content}
@@ -267,6 +277,7 @@ function PdfView({
           activeWordStart={item === currentPage ? activeWordStart : -1}
           activeWordIndex={item === currentPage ? activeWordIndex : -1}
           colors={colors}
+          crop={crop}
           onTap={(nx, ny) => onSeekToPoint(item, nx, ny)}
           onError={onError}
         />
@@ -300,19 +311,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     borderRadius: 2,
   },
-  readingBadge: {
+  shade: {
     position: 'absolute',
-    top: 8,
-    left: 8,
-    zIndex: 2,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  readingBadgeText: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '800',
+    backgroundColor: 'rgba(32,33,36,0.32)',
   },
 });
 

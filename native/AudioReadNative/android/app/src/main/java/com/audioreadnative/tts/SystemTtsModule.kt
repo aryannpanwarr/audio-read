@@ -19,6 +19,7 @@ import com.audioreadnative.LogStore
 import com.audioreadnative.MainActivity
 import com.audioreadnative.PLAYBACK_COMMAND_ACTION
 import com.audioreadnative.PLAYBACK_COMMAND_EXTRA
+import com.audioreadnative.kokoro.KokoroEngine
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -43,6 +44,12 @@ class SystemTtsModule(
   private val initPromises = mutableListOf<Promise>()
   private val initCallbacks = mutableListOf<InitCallback>()
   private val utterances = ConcurrentHashMap<String, UtteranceState>()
+
+  // The voice in use: "kokoro" (the bundled neural voice) or "system" (Android TTS).
+  // Kokoro runs entirely in this process; speak() keeps the same contract for both.
+  private val kokoroLazy = lazy { KokoroEngine(reactContext) }
+  private val kokoro by kokoroLazy
+  @Volatile private var engineName = "system"
 
   private val commandReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -110,11 +117,57 @@ class SystemTtsModule(
     }
   }
 
+  /**
+   * Choose the voice: "kokoro" or "system". Selecting Kokoro loads the model
+   * (a second or two); if that fails the promise rejects and the engine stays
+   * on system TTS, so the caller can fall back.
+   */
+  private val prefs by lazy { reactContext.getSharedPreferences("audio_read_voice", Context.MODE_PRIVATE) }
+
+  /** The voice the user chose last time; the bundled Kokoro voice by default. */
+  @ReactMethod
+  fun getEngine(promise: Promise) {
+    promise.resolve(prefs.getString("engine", "kokoro"))
+  }
+
+  @ReactMethod
+  fun setEngine(name: String, promise: Promise) {
+    prefs.edit().putString("engine", if (name == "kokoro") "kokoro" else "system").apply()
+    if (name != "kokoro") {
+      if (kokoroLazy.isInitialized()) kokoro.stop()
+      engineName = "system"
+      promise.resolve("system")
+      return
+    }
+    Thread({
+      try {
+        kokoro.load()
+        engineName = "kokoro"
+        LogStore.write(TAG, "engine kokoro ready")
+        promise.resolve("kokoro")
+      } catch (e: Throwable) {
+        engineName = "system"
+        LogStore.write(TAG, "kokoro load failed: ${e.stackTraceToString()}")
+        promise.reject("KOKORO_LOAD_FAILED", e.message, e)
+      }
+    }, "kokoro-load").start()
+  }
+
+  /** Start generating the next sentence while this one plays (Kokoro only). */
+  @ReactMethod
+  fun prefetch(text: String, speed: Double) {
+    if (engineName == "kokoro" && text.isNotBlank()) kokoro.prefetch(text.trim(), speed.toFloat())
+  }
+
   @ReactMethod
   fun speak(text: String, voiceName: String?, speed: Double, promise: Promise) {
     val cleanText = text.trim()
     if (cleanText.isEmpty()) {
       promise.reject("EMPTY_TEXT", "No text to read")
+      return
+    }
+    if (engineName == "kokoro") {
+      speakWithKokoro(cleanText, speed, promise)
       return
     }
     initializeThen(
@@ -142,10 +195,33 @@ class SystemTtsModule(
     )
   }
 
+  private fun speakWithKokoro(text: String, speed: Double, promise: Promise) {
+    // Queued here, on the module thread, before JS's prefetch of the next
+    // sentence arrives: the sentence about to be heard goes first.
+    val job = try {
+      kokoro.enqueue(text, speed.toFloat())
+    } catch (e: Throwable) {
+      promise.reject("KOKORO_SPEAK_FAILED", e.message, e)
+      return
+    }
+    Thread({
+      val startedAt = System.nanoTime()
+      try {
+        val finished = kokoro.speak(job) { start, end -> emitSpeechRange(start, end) }
+        val state = UtteranceState(promise, startedAt, (System.nanoTime() - startedAt) / 1e9, text.wordCount(), text)
+        promise.resolve(state.resultMap(if (finished) "kokoro" else "stopped"))
+      } catch (e: Throwable) {
+        LogStore.write(TAG, "kokoro speak failed: ${e.stackTraceToString()}")
+        promise.reject("KOKORO_SPEAK_FAILED", e.message, e)
+      }
+    }, "kokoro-speak").start()
+  }
+
   @ReactMethod
   fun stop(promise: Promise) {
     try {
       LogStore.write(TAG, "stop requested")
+      if (kokoroLazy.isInitialized()) kokoro.stop()
       tts?.stop()
       promise.resolve(null)
     } catch (e: Throwable) {
@@ -310,6 +386,7 @@ class SystemTtsModule(
     tts?.shutdown()
     tts = null
     utterances.clear()
+    if (kokoroLazy.isInitialized()) kokoro.release()
     super.invalidate()
   }
 

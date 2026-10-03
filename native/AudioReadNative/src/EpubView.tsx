@@ -40,11 +40,12 @@ const buildInjectedScript = (dark: boolean) => `
     if (!vp) { vp = document.createElement('meta'); vp.setAttribute('name','viewport'); document.head.appendChild(vp); }
     vp.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=4');
 
-    var FG = ${dark} ? '#f4f6f2' : '#1d2423';
-    var BG = ${dark} ? '#101312' : '#f6f7f4';
-    var LINK = ${dark} ? '#2dd4bf' : '#0f766e';
-    var PARA_BG = 'rgba(74,144,255,0.16)';
-    var WORD_BG = 'rgba(74,144,255,0.42)';
+    // Matches src/theme.ts: grey chrome, soft blue reading highlight.
+    var FG = ${dark} ? '#e3e3e3' : '#1f1f1f';
+    var BG = ${dark} ? '#131314' : '#f8f9fa';
+    var LINK = ${dark} ? '#8ab4f8' : '#1a73e8';
+    var PARA_BG = ${dark} ? 'rgba(138,180,248,0.16)' : 'rgba(26,115,232,0.10)';
+    var WORD_BG = ${dark} ? 'rgba(138,180,248,0.42)' : 'rgba(26,115,232,0.28)';
     var style = document.createElement('style');
     style.textContent = ''
       + 'html{-webkit-text-size-adjust:100%;text-size-adjust:100%;}'

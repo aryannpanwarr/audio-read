@@ -224,6 +224,7 @@ class DocumentModule(
         writeLibraryIndex(items)
         File(libraryRoot(), "$id.txt").delete()
         sourceFile(id).delete()
+        pdfUnitsFile(id).delete()
         epubDir(id).deleteRecursively()
         clearRenderedPages(id)
         LogStore.write(DOCUMENT_TAG, "library deleted id=$id")
@@ -499,11 +500,10 @@ class DocumentModule(
       try {
         val src = sourceFile(id)
         if (!src.exists()) throw IllegalStateException("PDF source unavailable")
-        val stripper = GlyphStripper().apply { sortByPosition = true }
-        src.inputStream().use { input ->
-          PDDocument.load(input).use { doc -> stripper.getText(doc) }
-        }
-        val sentences = buildPdfSentences(stripper.glyphs)
+        val crop = PageCrop.of(readLibraryIndex().firstOrNull { it.optString("id") == id })
+        val started = System.nanoTime()
+        val cached = PdfUnitCache.read(pdfUnitsFile(id), crop)
+        val sentences = cached ?: extractPdfSentences(src, crop).also { PdfUnitCache.write(pdfUnitsFile(id), crop, it) }
         val array = Arguments.createArray()
         sentences.forEach { s ->
           array.pushMap(Arguments.createMap().apply {
@@ -533,17 +533,10 @@ class DocumentModule(
             putArray("words", words)
           })
         }
-        val sample = sentences.firstOrNull()
-        val sampleInfo = if (sample != null) {
-          "first[lines=${sample.rects.size} words=${sample.words.size} page=${sample.page} " +
-            "text=\"${sample.text.take(40)}\"]"
-        } else {
-          "first[none]"
-        }
         LogStore.write(
           DOCUMENT_TAG,
-          "pdf sentence boxes id=$id units=${sentences.size} " +
-            "medianAdvance=${medianLineAdvance(stripper.glyphs)} $sampleInfo",
+          "pdf sentence boxes id=$id units=${sentences.size} crop=$crop " +
+            "${if (cached != null) "cached" else "extracted"} in %.2fs".format((System.nanoTime() - started) / 1e9),
         )
         promise.resolve(array)
       } catch (e: Throwable) {
@@ -552,6 +545,35 @@ class DocumentModule(
       }
     }.start()
   }
+
+  /**
+   * PDF text as reading units with their boxes. Slow: the whole document is
+   * parsed (~10 s for a 575-page book), so [getPdfSentenceBoxes] caches it.
+   */
+  private fun extractPdfSentences(src: File, crop: PageCrop): List<PdfSentence> {
+    val stripper = GlyphStripper().apply { sortByPosition = true }
+    src.inputStream().use { input ->
+      PDDocument.load(input).use { doc -> stripper.getText(doc) }
+    }
+    // The user's crop first, then automatic header/footer removal on what remains.
+    val cropped = if (crop.isEmpty) {
+      stripper.glyphs
+    } else {
+      stripper.glyphs.filter { it.sep || crop.keeps(it.x, it.y, it.w, it.h) }
+    }
+    val drop = RunningHeaders.glyphsToDrop(
+      cropped,
+      page = { it.page },
+      y = { it.y },
+      char = { it.c },
+      isSeparator = { it.sep && it.c != '\n' },
+      isLineBreak = { it.sep && it.c == '\n' },
+    )
+    val body = cropped.filterIndexed { i, _ -> i !in drop }
+    return buildPdfSentences(body)
+  }
+
+  private fun pdfUnitsFile(id: String): File = File(libraryRoot(), "${id}_pdfunits.bin")
 
   /**
    * Walks the captured glyph stream and groups it into PARAGRAPHS (read + highlighted
@@ -613,8 +635,17 @@ class DocumentModule(
         val rects = groupLines(pending)
         if (rects.isNotEmpty()) {
           val p = if (page < 0) 0 else page
-          for (unit in chunkWords(paraWords)) {
-            out.add(buildUnit(unit, p, rects))
+          // A heading on top of its paragraph becomes its own unit, so it is
+          // read with a pause after it and highlighted on its own.
+          val (heading, body) = Headings.split(LetterSpacing.join(paraWords))
+          if (heading.isNotEmpty()) {
+            val y = heading[0].y
+            val onHeading = { r: LineRect -> kotlin.math.abs(r.y - y) < maxOf(r.h, heading[0].h) * 0.6f }
+            out.add(buildUnit(heading, p, rects.filter(onHeading).ifEmpty { rects }))
+            val rest = rects.filterNot(onHeading).ifEmpty { rects }
+            for (unit in chunkWords(body)) out.add(buildUnit(unit, p, rest))
+          } else {
+            for (unit in chunkWords(body)) out.add(buildUnit(unit, p, rects))
           }
         }
       }
@@ -1070,14 +1101,14 @@ class DocumentModule(
   }
 }
 
-private data class LineRect(
+internal data class LineRect(
   val x: Float,
   val y: Float,
   val w: Float,
   val h: Float,
 )
 
-private data class WordBox(
+internal data class WordBox(
   val text: String,
   val x: Float,
   val y: Float,
@@ -1085,7 +1116,7 @@ private data class WordBox(
   val h: Float,
 )
 
-private data class WordSpan(
+internal data class WordSpan(
   val x: Float,
   val y: Float,
   val w: Float,
@@ -1094,7 +1125,7 @@ private data class WordSpan(
   val end: Int,
 )
 
-private data class PdfSentence(
+internal data class PdfSentence(
   val text: String,
   val page: Int,
   val rects: List<LineRect>,

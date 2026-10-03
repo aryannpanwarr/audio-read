@@ -42,6 +42,8 @@ object LogStore {
   }
 
   fun write(tag: String, message: String) {
+    // Mirrored to logcat so `adb logcat -s <tag>` works on release builds too.
+    android.util.Log.i(tag, message)
     synchronized(lock) {
       writeLocked(tag, message)
     }

@@ -15,5 +15,10 @@ if [[ ! -d "$SDK_DIR/platforms/android-36" ]]; then
   exit 1
 fi
 
+# The Kokoro voice's model, dictionaries and espeak library are generated, not committed.
+if [[ ! -f "$ROOT_DIR/android/app/src/main/assets/kokoro/model.onnx" ]]; then
+  ANDROID_HOME="$SDK_DIR" bash "$ROOT_DIR/scripts/setup-kokoro.sh"
+fi
+
 cd "$ROOT_DIR/android"
 JAVA_HOME="$JDK_DIR" ANDROID_HOME="$SDK_DIR" ./gradlew :app:assembleRelease
