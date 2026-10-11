@@ -91,3 +91,27 @@ internal object Headings {
     }
   }
 }
+
+/**
+ * Rejoins words hyphenated across a line break with a soft hyphen (U+00AD):
+ * "irra­ tional" would otherwise be read as two words. Only soft hyphens
+ * are joined; a printed hyphen may be a real compound ("well-known").
+ */
+internal object Hyphenation {
+  private const val SOFT_HYPHEN = '­'
+
+  fun join(words: List<WordBox>): List<WordBox> {
+    val out = ArrayList<WordBox>(words.size)
+    for (w in words) {
+      val last = out.lastOrNull()
+      if (last != null && last.text.endsWith(SOFT_HYPHEN) && w.text.firstOrNull()?.isLetter() == true) {
+        // Keep the first half's box: a merged box would span two lines.
+        out[out.size - 1] = last.copy(text = last.text.dropLast(1) + w.text)
+      } else {
+        out += w
+      }
+    }
+    // Any soft hyphen left over is invisible and only confuses the voice.
+    return out.map { if (SOFT_HYPHEN in it.text) it.copy(text = it.text.replace(SOFT_HYPHEN.toString(), "")) else it }
+  }
+}

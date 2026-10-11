@@ -95,11 +95,8 @@ class KokoroEngine(private val context: Context) {
     return Job(
       ranges.mapIndexed { i, range ->
         val chunk = text.substring(range)
-        // Text of several sentences is a paragraph: end it with a reader's longer pause.
-        val paragraphEnd = ranges.size > 1 && i == ranges.lastIndex
-        range.first to worker.submit<Utterance> {
-          trimSilence(synthesize(chunk, speed), chunk.trimEnd().lastOrNull(), paragraphEnd)
-        }
+        val pause = pauseAfter(chunk, unitEnd = i == ranges.lastIndex, paragraph = ranges.size > 1)
+        range.first to worker.submit<Utterance> { trimSilence(synthesize(chunk, speed), pause) }
       },
     )
   }
@@ -222,21 +219,37 @@ class KokoroEngine(private val context: Context) {
 
     /**
      * Each model call pads its audio with ~0.3 s of silence before the first
-     * word and ~0.5 s after the last, so back-to-back chunks would pause ~0.8 s
-     * where a reader pauses ~0.2 s. Keep 50 ms before speech, and after it the
-     * pause the closing punctuation calls for. Word times move with the cut.
+     * word and ~0.5 s after the last, whatever comes next. Keep 50 ms before
+     * speech and, after it, exactly the pause [pauseAfter] chose, so pauses
+     * follow the text rather than the model. Word times move with the cut.
      */
-    internal fun trimSilence(u: Utterance, lastChar: Char?, paragraphEnd: Boolean = false): Utterance {
+    /**
+     * How long to pause after a chunk, in ms, the way an audiobook narrator
+     * does: short after a comma, a clear beat after a sentence, longer after a
+     * paragraph, longest after a heading (text with no closing punctuation).
+     */
+    internal fun pauseAfter(chunk: String, unitEnd: Boolean, paragraph: Boolean): Int {
+      val last = chunk.trimEnd().trimEnd('"', '”', '’', '\'', ')', ']').lastOrNull()
+      val sentence = last != null && last in ".!?…"
+      return when {
+        unitEnd && !sentence && last != null && last !in ",;:" -> HEADING_MS
+        unitEnd && paragraph -> PARAGRAPH_MS
+        sentence || unitEnd -> SENTENCE_MS
+        else -> CLAUSE_MS
+      }
+    }
+
+    internal const val CLAUSE_MS = 150
+    internal const val SENTENCE_MS = 400
+    internal const val PARAGRAPH_MS = 650
+    internal const val HEADING_MS = 700
+
+    internal fun trimSilence(u: Utterance, tailMs: Int): Utterance {
       val s = u.samples
       val first = s.indexOfFirst { kotlin.math.abs(it) > QUIET }
       if (first < 0) return u
       val last = s.indexOfLast { kotlin.math.abs(it) > QUIET }
       val ms = u.sampleRate / 1000
-      val tailMs = when {
-        paragraphEnd -> 450
-        lastChar != null && lastChar in ".!?\"”’)" -> 200
-        else -> 120
-      }
       val start = (first - 50 * ms).coerceAtLeast(0)
       val end = (last + 1 + tailMs * ms).coerceAtMost(s.size)
       if (start == 0 && end == s.size) return u

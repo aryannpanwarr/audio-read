@@ -94,8 +94,8 @@ android {
         applicationId "com.aryanp.audioread"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 100
-        versionName "1.0.0"
+        versionCode 101
+        versionName "1.0.1"
 
         // arm64 only: every phone from the last several years. The bundled
         // voice's native libraries (ONNX Runtime, espeak) are ~25 MB per CPU

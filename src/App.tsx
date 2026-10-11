@@ -1,6 +1,6 @@
 const REPO = 'https://github.com/aryannpanwarr/audio-read'
 const LATEST_RELEASE = `${REPO}/releases/latest`
-const VERSION = 'v1.0.0'
+const VERSION = 'v1.0.1'
 
 const features = [
   {

@@ -95,12 +95,12 @@ class KokoroTextTest {
     // 0.35 s silence, 1 s of "speech", 0.5 s silence.
     val samples = FloatArray((0.35 * rate).toInt()) + FloatArray(rate) { 0.2f } + FloatArray(rate / 2)
     val u = Utterance(samples, rate, listOf(WordTiming(0, 3, (0.35 * rate).toInt()), WordTiming(4, 9, (0.85 * rate).toInt())))
-    val t = KokoroEngine.trimSilence(u, '.')
+    val t = KokoroEngine.trimSilence(u, 200)
     val ms = rate / 1000
     assertEquals("50 ms kept before speech", 50 * ms, t.words[0].atSample)
     assertEquals("word spacing unchanged", u.words[1].atSample - u.words[0].atSample, t.words[1].atSample - t.words[0].atSample)
     assertEquals("200 ms kept after a sentence", 50 * ms + rate + 200 * ms, t.samples.size)
-    assertEquals(50 * ms + rate + 120 * ms, KokoroEngine.trimSilence(u, ',').samples.size)
+    assertEquals(50 * ms + rate + 120 * ms, KokoroEngine.trimSilence(u, 120).samples.size)
   }
 
   @Test
@@ -111,5 +111,14 @@ class KokoroTextTest {
     assertTrue("METHOD read as a word: $method", method.contains("mˈɛθəd") || method.contains("mɛθəd"))
     val bbc = g2p.phonemize("BBC")
     assertTrue("acronym spelled: $bbc", bbc.count { it == 'ˈ' || it == 'ˌ' } >= 2)
+  }
+
+  @Test
+  fun pausesFollowTheText() {
+    assertEquals(KokoroEngine.HEADING_MS, KokoroEngine.pauseAfter("THE VIRTUES OF UNLIKENESS", unitEnd = true, paragraph = false))
+    assertEquals(KokoroEngine.SENTENCE_MS, KokoroEngine.pauseAfter("He said no.", unitEnd = true, paragraph = false))
+    assertEquals(KokoroEngine.PARAGRAPH_MS, KokoroEngine.pauseAfter("The end.", unitEnd = true, paragraph = true))
+    assertEquals(KokoroEngine.SENTENCE_MS, KokoroEngine.pauseAfter("\"It rained.\"", unitEnd = false, paragraph = true))
+    assertEquals(KokoroEngine.CLAUSE_MS, KokoroEngine.pauseAfter("and then, ", unitEnd = false, paragraph = true))
   }
 }

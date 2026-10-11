@@ -92,3 +92,20 @@ class HeadingsTest {
     assertEquals(0, Headings.split(listOf(w("THE", 0.1f), w("END", 0.1f))).first.size)
   }
 }
+
+class HyphenationTest {
+  private fun w(t: String, y: Float = 0.1f) = WordBox(t, 0.1f, y, 0.05f, 0.015f)
+
+  @Test
+  fun joinsSoftHyphenatedWords() {
+    val out = Hyphenation.join(listOf(w("an"), w("irra­"), w("tional", 0.12f), w("genius")))
+    assertEquals(listOf("an", "irrational", "genius"), out.map { it.text })
+    assertEquals("keeps the first half's box", 0.1f, out[1].y)
+  }
+
+  @Test
+  fun leavesPrintedHyphensAndStraySoftHyphens() {
+    assertEquals(listOf("well-", "known"), Hyphenation.join(listOf(w("well-"), w("known"))).map { it.text })
+    assertEquals(listOf("some", "what"), Hyphenation.join(listOf(w("so­me"), w("what"))).map { it.text })
+  }
+}

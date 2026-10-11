@@ -15,7 +15,7 @@ import java.io.File
  */
 internal object PdfUnitCache {
   private const val MAGIC = 0x41525055 // "ARPU"
-  private const val VERSION = 4
+  private const val VERSION = 5
 
   fun read(file: File, crop: PageCrop): List<PdfSentence>? = runCatching {
     if (!file.isFile) return null

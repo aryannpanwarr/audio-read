@@ -637,7 +637,7 @@ class DocumentModule(
           val p = if (page < 0) 0 else page
           // A heading on top of its paragraph becomes its own unit, so it is
           // read with a pause after it and highlighted on its own.
-          val (heading, body) = Headings.split(LetterSpacing.join(paraWords))
+          val (heading, body) = Headings.split(LetterSpacing.join(Hyphenation.join(paraWords)))
           if (heading.isNotEmpty()) {
             val y = heading[0].y
             val onHeading = { r: LineRect -> kotlin.math.abs(r.y - y) < maxOf(r.h, heading[0].h) * 0.6f }
