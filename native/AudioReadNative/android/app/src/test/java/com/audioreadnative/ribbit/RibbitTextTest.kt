@@ -121,4 +121,19 @@ class RibbitTextTest {
     assertEquals(RibbitEngine.SENTENCE_MS, RibbitEngine.pauseAfter("\"It rained.\"", unitEnd = false, paragraph = true))
     assertEquals(RibbitEngine.CLAUSE_MS, RibbitEngine.pauseAfter("and then, ", unitEnd = false, paragraph = true))
   }
+
+  /** The voice often leaves less silence than the pause: it must be made up with zeros, not read past the end. */
+  @Test
+  fun pauseLongerThanTheAudioIsPaddedWithSilence() {
+    val rate = 24000
+    val ms = rate / 1000
+    val speech = FloatArray(rate) { 0.5f }
+    val u = Utterance(speech + FloatArray(20 * ms), rate, listOf(WordTiming(0, 4, 0)))
+    for (pause in listOf(0, 20, 150, 400, 650, 700)) {
+      val t = RibbitEngine.trimSilence(u, pause)
+      assertEquals(rate + pause * ms, t.samples.size)
+      assertTrue(t.samples.take(rate).all { it == 0.5f })
+      assertTrue(t.samples.drop(rate).all { it == 0f })
+    }
+  }
 }

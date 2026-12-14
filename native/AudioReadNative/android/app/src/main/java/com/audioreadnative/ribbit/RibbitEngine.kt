@@ -253,11 +253,11 @@ class RibbitEngine(private val context: Context) {
       val last = s.indexOfLast { kotlin.math.abs(it) > QUIET }
       val ms = u.sampleRate / 1000
       val start = (first - 50 * ms).coerceAtLeast(0)
-      // The model may leave less silence than the pause needs: copyOfRange pads the rest with zeros.
+      // The model may leave less silence than the pause needs: the rest is zeros.
       val end = last + 1 + tailMs * ms
       if (start == 0 && end == s.size) return u
       return Utterance(
-        s.copyOfRange(start, end),
+        FloatArray(end - start).also { s.copyInto(it, 0, start, minOf(end, s.size)) },
         u.sampleRate,
         u.words.map { it.copy(atSample = (it.atSample - start).coerceIn(0, end - start)) },
       )
