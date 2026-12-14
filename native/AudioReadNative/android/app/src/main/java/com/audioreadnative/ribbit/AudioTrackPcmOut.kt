@@ -1,11 +1,11 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 
-/** The phone's sink: the same AudioTrack setup KokoroEngine.Player uses today. */
+/** The phone's sink: the same AudioTrack setup RibbitEngine.Player uses today. */
 internal class AudioTrackPcmOut(override val sampleRate: Int) : PcmOut {
   private val ts = AudioTimestamp() // per sink, read under the lock: no cross-thread sharing
   private val track: AudioTrack = run {

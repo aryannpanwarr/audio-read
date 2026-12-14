@@ -19,7 +19,8 @@ import com.audioreadnative.LogStore
 import com.audioreadnative.MainActivity
 import com.audioreadnative.PLAYBACK_COMMAND_ACTION
 import com.audioreadnative.PLAYBACK_COMMAND_EXTRA
-import com.audioreadnative.kokoro.KokoroEngine
+import com.audioreadnative.ribbit.RibbitEngine
+import com.audioreadnative.ribbit.Speaker
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -45,10 +46,10 @@ class SystemTtsModule(
   private val initCallbacks = mutableListOf<InitCallback>()
   private val utterances = ConcurrentHashMap<String, UtteranceState>()
 
-  // The voice in use: "kokoro" (the bundled neural voice) or "system" (Android TTS).
-  // Kokoro runs entirely in this process; speak() keeps the same contract for both.
-  private val kokoroLazy = lazy { KokoroEngine(reactContext) }
-  private val kokoro by kokoroLazy
+  // The voice in use: a [Speaker] id (Ribbit, the bundled voices) or "system" (Android TTS).
+  // Ribbit runs entirely in this process; speak() keeps the same contract for both.
+  private val ribbitLazy = lazy { RibbitEngine(reactContext) }
+  private val ribbit by ribbitLazy
   @Volatile private var engineName = "system"
 
   private val commandReceiver = object : BroadcastReceiver() {
@@ -118,45 +119,49 @@ class SystemTtsModule(
   }
 
   /**
-   * Choose the voice: "kokoro" or "system". Selecting Kokoro loads the model
-   * (a second or two); if that fails the promise rejects and the engine stays
+   * Choose the voice: a [Speaker] id or "system". Selecting Ribbit loads the model
+   * the first time (about a second); if that fails the promise rejects and the engine stays
    * on system TTS, so the caller can fall back.
    */
   private val prefs by lazy { reactContext.getSharedPreferences("audio_read_voice", Context.MODE_PRIVATE) }
 
-  /** The voice the user chose last time; the bundled Kokoro voice by default. */
+  /** The voice the user chose last time; the bundled male voice by default. */
   @ReactMethod
   fun getEngine(promise: Promise) {
-    promise.resolve(prefs.getString("engine", "kokoro"))
+    val saved = prefs.getString("engine", null)
+    // Before 1.1 the bundled voice was saved as "kokoro"; it maps to the default too.
+    promise.resolve(if (saved == "system") saved else (Speaker.of(saved) ?: Speaker.MALE).id)
   }
 
   @ReactMethod
   fun setEngine(name: String, promise: Promise) {
-    prefs.edit().putString("engine", if (name == "kokoro") "kokoro" else "system").apply()
-    if (name != "kokoro") {
-      if (kokoroLazy.isInitialized()) kokoro.stop()
+    val speaker = Speaker.of(name)
+    prefs.edit().putString("engine", speaker?.id ?: "system").apply()
+    if (speaker == null) {
+      if (ribbitLazy.isInitialized()) ribbit.stop()
       engineName = "system"
       promise.resolve("system")
       return
     }
     Thread({
       try {
-        kokoro.load()
-        engineName = "kokoro"
-        LogStore.write(TAG, "engine kokoro ready")
-        promise.resolve("kokoro")
+        ribbit.load()
+        ribbit.speaker = speaker
+        engineName = speaker.id
+        LogStore.write(TAG, "engine ${speaker.id} ready")
+        promise.resolve(speaker.id)
       } catch (e: Throwable) {
         engineName = "system"
-        LogStore.write(TAG, "kokoro load failed: ${e.stackTraceToString()}")
-        promise.reject("KOKORO_LOAD_FAILED", e.message, e)
+        LogStore.write(TAG, "ribbit load failed: ${e.stackTraceToString()}")
+        promise.reject("RIBBIT_LOAD_FAILED", e.message, e)
       }
-    }, "kokoro-load").start()
+    }, "ribbit-load").start()
   }
 
-  /** Start generating the next sentence while this one plays (Kokoro only). */
+  /** Start generating the next sentence while this one plays (bundled voices only). */
   @ReactMethod
   fun prefetch(text: String, speed: Double) {
-    if (engineName == "kokoro" && text.isNotBlank()) kokoro.prefetch(text.trim(), speed.toFloat())
+    if (engineName != "system" && text.isNotBlank()) ribbit.prefetch(text.trim(), speed.toFloat())
   }
 
   @ReactMethod
@@ -166,8 +171,8 @@ class SystemTtsModule(
       promise.reject("EMPTY_TEXT", "No text to read")
       return
     }
-    if (engineName == "kokoro") {
-      speakWithKokoro(cleanText, speed, promise)
+    if (engineName != "system") {
+      speakWithRibbit(cleanText, speed, promise)
       return
     }
     initializeThen(
@@ -195,33 +200,33 @@ class SystemTtsModule(
     )
   }
 
-  private fun speakWithKokoro(text: String, speed: Double, promise: Promise) {
+  private fun speakWithRibbit(text: String, speed: Double, promise: Promise) {
     // Queued here, on the module thread, before JS's prefetch of the next
     // sentence arrives: the sentence about to be heard goes first.
     val job = try {
-      kokoro.enqueue(text, speed.toFloat())
+      ribbit.enqueue(text, speed.toFloat())
     } catch (e: Throwable) {
-      promise.reject("KOKORO_SPEAK_FAILED", e.message, e)
+      promise.reject("RIBBIT_SPEAK_FAILED", e.message, e)
       return
     }
     Thread({
       val startedAt = System.nanoTime()
       try {
-        val finished = kokoro.speak(job) { start, end -> emitSpeechRange(start, end) }
+        val finished = ribbit.speak(job) { start, end -> emitSpeechRange(start, end) }
         val state = UtteranceState(promise, startedAt, (System.nanoTime() - startedAt) / 1e9, text.wordCount(), text)
-        promise.resolve(state.resultMap(if (finished) "kokoro" else "stopped"))
+        promise.resolve(state.resultMap(if (finished) "ribbit" else "stopped"))
       } catch (e: Throwable) {
-        LogStore.write(TAG, "kokoro speak failed: ${e.stackTraceToString()}")
-        promise.reject("KOKORO_SPEAK_FAILED", e.message, e)
+        LogStore.write(TAG, "ribbit speak failed: ${e.stackTraceToString()}")
+        promise.reject("RIBBIT_SPEAK_FAILED", e.message, e)
       }
-    }, "kokoro-speak").start()
+    }, "ribbit-speak").start()
   }
 
   @ReactMethod
   fun stop(promise: Promise) {
     try {
       LogStore.write(TAG, "stop requested")
-      if (kokoroLazy.isInitialized()) kokoro.stop()
+      if (ribbitLazy.isInitialized()) ribbit.stop()
       tts?.stop()
       promise.resolve(null)
     } catch (e: Throwable) {
@@ -386,7 +391,7 @@ class SystemTtsModule(
     tts?.shutdown()
     tts = null
     utterances.clear()
-    if (kokoroLazy.isInitialized()) kokoro.release()
+    if (ribbitLazy.isInitialized()) ribbit.release()
     super.invalidate()
   }
 

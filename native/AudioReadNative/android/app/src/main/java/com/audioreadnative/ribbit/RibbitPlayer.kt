@@ -1,4 +1,4 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -34,11 +34,11 @@ internal class Session(val onWord: (Int, Int) -> Unit) {
 }
 
 /**
- * KokoroEngine.Player, extracted so it can be tested with a fake sink. Behaviour is the same as the
+ * The engine's player, extracted so it can be tested with a fake sink. Behaviour is the same as the
  * in-engine version except: [heard] is clamped to the mixer head, so an extrapolated timestamp during
  * an underrun can never fire words that have not been played; and there is no shared AudioTimestamp.
  */
-internal class KokoroPlayer(
+internal class RibbitPlayer(
   private val open: (sampleRate: Int) -> PcmOut,
   /** After the mixer has consumed a sentence, how long to let its last words catch up (output latency). */
   private val tailWaitMs: Long = 400,
@@ -86,7 +86,7 @@ internal class KokoroPlayer(
     }
   }
 
-  /** Queue [samples] after whatever is already written; see KokoroEngine for the contract. */
+  /** Queue [samples] after whatever is already written; see RibbitEngine for the contract. */
   fun play(session: Session, samples: FloatArray, sampleRate: Int, words: List<WordTiming>, textOffset: Int, waitForEnd: Boolean): Boolean {
     val (s, base) = synchronized(this) {
       // A stale sentence must never reopen the sink that stop() just closed.

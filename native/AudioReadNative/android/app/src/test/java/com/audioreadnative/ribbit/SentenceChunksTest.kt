@@ -1,16 +1,16 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SentenceChunksTest {
-  private fun chunks(text: String) = KokoroEngine.chunkRanges(text).map { text.substring(it) }
+  private fun chunks(text: String) = RibbitEngine.chunkRanges(text).map { text.substring(it) }
 
   @Test
   fun coversTheTextExactlyOnce() {
     val text = "One two. Three four! Five six? Seven."
-    val r = KokoroEngine.chunkRanges(text)
+    val r = RibbitEngine.chunkRanges(text)
     assertEquals(0, r.first().first)
     assertEquals(text.length - 1, r.last().last)
     r.zipWithNext().forEach { (a, b) -> assertEquals(a.last + 1, b.first) }

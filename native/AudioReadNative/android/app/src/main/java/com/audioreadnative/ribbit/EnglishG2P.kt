@@ -1,4 +1,4 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import java.io.InputStream
 
@@ -33,9 +33,9 @@ fun interface G2PFallback {
 }
 
 /**
- * English text to Kokoro phonemes: misaki's G2P without spaCy.
+ * English text to phonemes: misaki's G2P without spaCy.
  *
- * Kokoro was trained on misaki's output, so this follows misaki/en.py `G2P`
+ * Ribbit was trained on misaki's output, so this follows misaki/en.py `G2P`
  * step for step. The one substitution is spaCy: its tokenizer is approximated
  * by [tokenize], and its part-of-speech tagger by [tag], a rule table measured
  * to give the same word error rate as full misaki (0.016 over 25 sentences;
@@ -94,7 +94,7 @@ class EnglishG2P internal constructor(
     for (t in tokens) {
       @Suppress("UNCHECKED_CAST")
       val tk = if (t is List<*>) merge(t as List<MToken>, unk) else t as MToken
-      // Kokoro v1.0 phoneme set (not misaki "2.0"): flap and glottal stop folded.
+      // Kokoro v1.0 phoneme set, which Ribbit also uses (not misaki "2.0"): flap and glottal stop folded.
       val ps = tk.phonemes?.replace('ɾ', 'T')?.replace('ʔ', 't') ?: unk
       val at = trimmed.indexOf(tk.text, cursor)
       if (at >= 0) {
@@ -349,7 +349,7 @@ class EnglishG2P internal constructor(
   }
 
   companion object {
-    /** Load from the dictionaries written by scripts/setup-kokoro.sh. */
+    /** Load from the dictionaries written by scripts/setup-ribbit.sh. */
     fun load(gold: InputStream, silver: InputStream, fallback: G2PFallback? = null, heteronymRules: Boolean = true) =
       EnglishG2P(
         Lexicon(

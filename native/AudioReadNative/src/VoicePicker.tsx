@@ -12,33 +12,40 @@ export type TtsVoice = {
   isLocal?: boolean;
 };
 
+/** The bundled Ribbit voices; the same ids as Speaker in RibbitVoice.kt. */
+export type RibbitId = 'ribbit-male' | 'ribbit-female';
+
+const RIBBIT_VOICES: {id: RibbitId; title: string}[] = [
+  {id: 'ribbit-male', title: 'Natural voice · male'},
+  {id: 'ribbit-female', title: 'Natural voice · female'},
+];
+
 type VoicePickerProps = {
   visible: boolean;
   voices: TtsVoice[];
   selectedIndex: number;
-  /** The bundled neural voice (Kokoro), listed above the device voices. */
-  kokoroSelected: boolean;
-  onSelectKokoro: () => void;
+  /** The bundled voice in use, or null for a device voice. Listed above the device voices. */
+  ribbitSelected: RibbitId | null;
+  onSelectRibbit: (id: RibbitId) => void;
   onSelect: (index: number) => void;
-  /** null previews the Kokoro voice. */
-  onPreview: (voice: TtsVoice | null) => void;
+  onPreview: (voice: TtsVoice | RibbitId) => void;
   onClose: () => void;
 };
 
-/** A bottom sheet: the natural voice first, then whatever the device has installed. */
+/** A bottom sheet: the natural voices first, then whatever the device has installed. */
 function VoicePicker({
   visible,
   voices,
   selectedIndex,
-  kokoroSelected,
-  onSelectKokoro,
+  ribbitSelected,
+  onSelectRibbit,
   onSelect,
   onPreview,
   onClose,
 }: VoicePickerProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const preview = (voice: TtsVoice | null) => (
+  const preview = (voice: TtsVoice | RibbitId) => (
     <IconButton icon="play-circle-outline" accessibilityLabel="Preview" onPress={() => onPreview(voice)} />
   );
   return (
@@ -54,21 +61,24 @@ function VoicePicker({
         <Text variant="titleLarge" style={styles.title}>
           Voice
         </Text>
-        <List.Item
-          title="Natural voice"
-          description="Built in · works offline"
-          onPress={() => {
-            onSelectKokoro();
+        {RIBBIT_VOICES.map(({id, title}) => {
+          const choose = () => {
+            onSelectRibbit(id);
             onClose();
-          }}
-          left={() => (
-            <RadioButton.Android value="kokoro" status={kokoroSelected ? 'checked' : 'unchecked'} onPress={() => {
-              onSelectKokoro();
-              onClose();
-            }} />
-          )}
-          right={() => preview(null)}
-        />
+          };
+          return (
+            <List.Item
+              key={id}
+              title={title}
+              description="Built in · works offline"
+              onPress={choose}
+              left={() => (
+                <RadioButton.Android value={id} status={ribbitSelected === id ? 'checked' : 'unchecked'} onPress={choose} />
+              )}
+              right={() => preview(id)}
+            />
+          );
+        })}
         <Divider style={styles.divider} />
         <List.Subheader>Device voices</List.Subheader>
         <FlatList
@@ -92,7 +102,7 @@ function VoicePicker({
               left={() => (
                 <RadioButton.Android
                   value={item.name}
-                  status={!kokoroSelected && index === selectedIndex ? 'checked' : 'unchecked'}
+                  status={ribbitSelected === null && index === selectedIndex ? 'checked' : 'unchecked'}
                   onPress={() => {
                     onSelect(index);
                     onClose();

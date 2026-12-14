@@ -38,7 +38,7 @@ import {
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import EpubView from './src/EpubView';
 import PdfView from './src/PdfView';
-import VoicePicker, {TtsVoice} from './src/VoicePicker';
+import VoicePicker, {RibbitId, TtsVoice} from './src/VoicePicker';
 import {paletteFor, type Palette} from './src/theme';
 import CropEditor from './src/CropEditor';
 import {cropOf, describeCrop, type PageCrop} from './src/crop';
@@ -116,15 +116,15 @@ type SpeechTiming = {
   wordCount: number;
 };
 
-type Engine = 'kokoro' | 'system';
+type Engine = RibbitId | 'system';
 
 type SystemTtsModule = {
   initialize(): Promise<InitResult>;
-  /** The saved voice choice; the bundled Kokoro voice unless the user picked another. */
+  /** The saved voice choice; a bundled voice unless the user picked a device one. */
   getEngine(): Promise<Engine>;
-  /** Switch voice. Kokoro loads its model here and rejects if it cannot. */
+  /** Switch voice. Ribbit loads its model here and rejects if it cannot. */
   setEngine(engine: Engine): Promise<Engine>;
-  /** Start generating the next sentence while this one plays (Kokoro only). */
+  /** Start generating the next sentence while this one plays (bundled voices only). */
   prefetch(text: string, speed: number): void;
   speak(text: string, voiceName: string | null, speed: number): Promise<SpeakResult>;
   stop(): Promise<void>;
@@ -644,18 +644,18 @@ function App() {
     return info;
   }, []);
 
-  /** Switch voice; if Kokoro will not load, stay on the device voice and say so. */
+  /** Switch voice; if Ribbit will not load, stay on the device voice and say so. */
   const chooseEngine = useCallback(async (next: Engine) => {
-    if (next === 'kokoro') setStatus('Loading natural voice...');
+    if (next !== 'system') setStatus('Loading natural voice...');
     try {
       const active = await SystemTts.setEngine(next);
       setEngineState(active);
-      setStatus(active === 'kokoro' ? 'Natural voice ready' : 'Device voice ready');
+      setStatus(active !== 'system' ? 'Natural voice ready' : 'Device voice ready');
       recordLog(`ui engine ${active}`);
     } catch (error) {
       setEngineState('system');
       setStatus('Natural voice unavailable · using device voice');
-      recordLog(`ui engine kokoro failed ${describeError(error)}`);
+      recordLog(`ui engine ${next} failed ${describeError(error)}`);
     }
   }, []);
 
@@ -1095,11 +1095,11 @@ function App() {
         setStatus(`Reading ${index + 1} of ${segment.length}`);
         recordLog(`ui reading sentence=${index} chars=${speakText.length}`);
         const speaking = SystemTts.speak(speakText, selectedVoice, speed);
-        // Kokoro generates the next sentence while this one plays. Same text as
+        // Ribbit generates the next sentence while this one plays. Same text as
         // its own speak() will send, or the prefetch is wasted; and none for a
         // sentence the loop will skip or where the chapter sleep timer stops.
         const next = segment[index + 1];
-        if (engine === 'kokoro' && next && !(sleepEndOfChapterRef.current && isHeading(next.text))) {
+        if (engine !== 'system' && next && !(sleepEndOfChapterRef.current && isHeading(next.text))) {
           const nextText = speechFor(next.text, 0).text;
           if (nextText.length >= 2) SystemTts.prefetch(nextText, speed);
         }
@@ -1244,12 +1244,12 @@ function App() {
     return () => clearInterval(id);
   }, [sleepDeadline, playing, clearSleepTimer]);
 
-  const previewVoice = useCallback(async (voice: TtsVoice | null) => {
+  const previewVoice = useCallback(async (voice: TtsVoice | RibbitId) => {
     try {
       await ensureReady();
       await SystemTts.stop();
-      await chooseEngine(voice ? 'system' : 'kokoro');
-      if (!voice) {
+      await chooseEngine(typeof voice === 'string' ? voice : 'system');
+      if (typeof voice === 'string') {
         void SystemTts.speak('This is a preview of the natural reading voice.', null, 1).catch(error =>
           recordLog(`ui voice preview failed ${describeError(error)}`),
         );
@@ -1402,8 +1402,8 @@ function App() {
       visible={showVoices}
       voices={voices}
       selectedIndex={voiceIndex}
-      kokoroSelected={engine === 'kokoro'}
-      onSelectKokoro={() => void chooseEngine('kokoro')}
+      ribbitSelected={engine === 'system' ? null : engine}
+      onSelectRibbit={id => void chooseEngine(id)}
       onSelect={index => {
         setVoiceIndex(index);
         void chooseEngine('system');

@@ -94,20 +94,18 @@ android {
         applicationId "com.aryanp.audioread"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 101
-        versionName "1.0.1"
+        versionCode 110
+        versionName "1.1.0"
 
-        // arm64 only: every phone from the last several years. The bundled
-        // voice's native libraries (ONNX Runtime, espeak) are ~25 MB per CPU
-        // type, so each extra type would add that much for a few old phones.
+        // arm64 only: every phone from the last several years, and what the
+        // bundled voice's engine is built for.
         ndk {
             abiFilters "arm64-v8a"
         }
     }
     androidResources {
-        // The Kokoro model is read straight from the APK; storing it uncompressed
-        // keeps that a plain read.
-        noCompress += ['onnx', 'bin']
+        // The weights barely compress; stored plain, the first-run copy is quick.
+        noCompress += ['bin']
     }
     signingConfigs {
         debug {
@@ -142,10 +140,8 @@ dependencies {
     implementation("com.facebook.react:react-android")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // Runs the bundled Kokoro voice (kokoro/KokoroVoice.kt).
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
 
-    // JVM tests for the Kokoro text front end (src/test).
+    // JVM tests for the voice's text front end (src/test).
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 

@@ -1,4 +1,4 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import android.content.Context
 import com.audioreadnative.LogStore
@@ -9,10 +9,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
-private const val TAG = "AudioReadKokoro"
+private const val TAG = "AudioReadRibbit"
 
 /**
- * Speaks sentences with [KokoroVoice] the way the app drives Android's own TTS:
+ * Speaks sentences with [RibbitVoice] the way the app drives Android's own TTS:
  * one sentence at a time, reporting each word as it is heard.
  *
  * - [enqueue] queues a sentence's synthesis; call it for the sentence about to
@@ -21,10 +21,10 @@ private const val TAG = "AudioReadKokoro"
  * - Synthesis runs on one thread, in order. Long passages are split into
  *   chunks ([chunkRanges]) and written back to back, so sound starts after the
  *   first short chunk.
- * - [stop] ends playback immediately, aborts the model call in flight and
- *   drops anything pre-generated.
+ * - [stop] ends playback immediately and drops unfinished work. A model call
+ *   already running finishes in the background; it takes a fraction of a second.
  */
-class KokoroEngine(private val context: Context) {
+class RibbitEngine(private val context: Context) {
 
   /** Two threads: far ahead of playback on any recent phone, and it leaves cores
    *  free for the UI and keeps the phone cool. Both on the fastest cores. */
@@ -38,15 +38,18 @@ class KokoroEngine(private val context: Context) {
         if (err != 0) LogStore.write(TAG, "could not pin synthesis thread: $err")
       }
       r.run()
-    }, "kokoro-synth").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }, "ribbit-synth").apply { priority = Thread.NORM_PRIORITY + 1 }
   }
+
+  /** Who reads. Applies to sentences queued from now on. */
+  @Volatile var speaker: Speaker = Speaker.MALE
 
   @Volatile private var loggedThreads = false
 
-  @Volatile private var voice: KokoroVoice? = null
-  private var loading: Future<KokoroVoice>? = null
+  @Volatile private var voice: RibbitVoice? = null
+  private var loading: Future<RibbitVoice>? = null
 
-  /** Pre-generated sentences, keyed by text and speed. A handful at most. */
+  /** Pre-generated sentences, keyed by text, speed and speaker. A handful at most. */
   private val ready = object : LinkedHashMap<String, Job>() {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Job>?): Boolean {
       if (size <= 4) return false
@@ -55,20 +58,20 @@ class KokoroEngine(private val context: Context) {
     }
   }
 
-  private val player = KokoroPlayer({ rate -> AudioTrackPcmOut(rate) })
+  private val player = RibbitPlayer({ rate -> AudioTrackPcmOut(rate) })
 
   /** The sentence being spoken, so [stop] can drop its chunks still queued. */
   @Volatile private var speaking: Job? = null
 
   /** Load the model if it is not already. Blocks until it is ready. */
-  fun load(): KokoroVoice {
+  fun load(): RibbitVoice {
     voice?.let { return it }
     val pending = synchronized(this) {
-      loading ?: worker.submit<KokoroVoice> {
+      loading ?: worker.submit<RibbitVoice> {
         val started = System.nanoTime()
-        KokoroVoice.load(context, threads, cores).also {
-          // The runtime's worker exists now; move it onto the fast cores too.
-          if (cores.isNotEmpty()) CpuAffinity.pinThreadsNamed("kokoro-synth", cores.toIntArray())
+        RibbitVoice.load(context, threads).also {
+          // The engine's worker exists now; keep it on the fast cores too.
+          if (cores.isNotEmpty()) CpuAffinity.pinThreadsNamed("ribbit-synth", cores.toIntArray())
           voice = it
           LogStore.write(TAG, "loaded in %.2fs".format((System.nanoTime() - started) / 1e9))
         }
@@ -82,7 +85,7 @@ class KokoroEngine(private val context: Context) {
     }
   }
 
-  private fun key(text: String, speed: Float) = "$speed|$text"
+  private fun key(text: String, speed: Float) = "${speaker.id}|$speed|$text"
 
   /** Synthesis of one sentence: its chunks, in order, each with its offset in the text. */
   class Job internal constructor(internal val chunks: List<Pair<Int, Future<Utterance>>>) {
@@ -92,21 +95,22 @@ class KokoroEngine(private val context: Context) {
 
   private fun submit(text: String, speed: Float): Job {
     val ranges = chunkRanges(text)
+    val who = speaker // fixed for the whole sentence, even if the choice changes meanwhile
     return Job(
       ranges.mapIndexed { i, range ->
         val chunk = text.substring(range)
         val pause = pauseAfter(chunk, unitEnd = i == ranges.lastIndex, paragraph = ranges.size > 1)
-        range.first to worker.submit<Utterance> { trimSilence(synthesize(chunk, speed), pause) }
+        range.first to worker.submit<Utterance> { trimSilence(synthesize(chunk, speed, who), pause) }
       },
     )
   }
 
   // Runs on the synthesis thread, which also loads the model: so it must not
   // call load() (that would wait on itself). Speaking only starts after load.
-  private fun synthesize(text: String, speed: Float): Utterance {
-    val v = voice ?: error("Kokoro is not loaded")
+  private fun synthesize(text: String, speed: Float, who: Speaker): Utterance {
+    val v = voice ?: error("Ribbit is not loaded")
     val started = System.nanoTime()
-    val u = v.synthesize(text, speed)
+    val u = v.synthesize(text, speed, who)
     if (!loggedThreads) {
       loggedThreads = true
       // Once, to confirm on a real phone where the work actually ran.
@@ -115,7 +119,7 @@ class KokoroEngine(private val context: Context) {
         "first chunk: %.0f ms for %.1f s of audio; threads: %s".format(
           (System.nanoTime() - started) / 1e6,
           u.samples.size.toDouble() / u.sampleRate,
-          CpuAffinity.describeThreads("kokoro"),
+          CpuAffinity.describeThreads("ribbit"),
         ),
       )
     }
@@ -161,7 +165,6 @@ class KokoroEngine(private val context: Context) {
       } catch (e: CancellationException) {
         return false
       } catch (e: ExecutionException) {
-        // A run aborted by stop() surfaces here; anything else is a real failure.
         if (session.stopped) return false
         throw e.cause ?: e
       }
@@ -182,7 +185,7 @@ class KokoroEngine(private val context: Context) {
     return true
   }
 
-  /** Stop playback now, abort the synthesis in flight, drop unfinished prefetches. */
+  /** Stop playback now and drop unfinished prefetches. */
   fun stop() {
     // The sentence being spoken may have chunks still queued behind the one
     // running; without this the next sentence would wait for them.
@@ -199,17 +202,16 @@ class KokoroEngine(private val context: Context) {
         }
       }
     }
-    voice?.abortRun()
     player.stop()
   }
 
   fun release() {
     stop()
-    // Drop queued work (the run in flight was aborted by stop()), and let it
-    // end before closing the session it is using.
+    // Drop queued work, and let the run in flight end before freeing the
+    // engine it is using.
     worker.shutdownNow()
-    runCatching { worker.awaitTermination(3, TimeUnit.SECONDS) }
-    voice?.close()
+    val idle = runCatching { worker.awaitTermination(3, TimeUnit.SECONDS) }.getOrDefault(false)
+    if (idle) voice?.close() // never free the engine under a running call
     voice = null
   }
 
@@ -218,8 +220,8 @@ class KokoroEngine(private val context: Context) {
     private const val QUIET = 0.003f
 
     /**
-     * Each model call pads its audio with ~0.3 s of silence before the first
-     * word and ~0.5 s after the last, whatever comes next. Keep 50 ms before
+     * The silence a model call leaves at its ends does not depend on what comes
+     * next. Keep 50 ms before
      * speech and, after it, exactly the pause [pauseAfter] chose, so pauses
      * follow the text rather than the model. Word times move with the cut.
      */
@@ -251,7 +253,8 @@ class KokoroEngine(private val context: Context) {
       val last = s.indexOfLast { kotlin.math.abs(it) > QUIET }
       val ms = u.sampleRate / 1000
       val start = (first - 50 * ms).coerceAtLeast(0)
-      val end = (last + 1 + tailMs * ms).coerceAtMost(s.size)
+      // The model may leave less silence than the pause needs: copyOfRange pads the rest with zeros.
+      val end = last + 1 + tailMs * ms
       if (start == 0 && end == s.size) return u
       return Utterance(
         s.copyOfRange(start, end),

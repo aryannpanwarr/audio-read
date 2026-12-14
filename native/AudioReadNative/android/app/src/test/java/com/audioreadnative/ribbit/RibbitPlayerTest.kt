@@ -1,4 +1,4 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -11,10 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Session/stop interleavings for [KokoroPlayer] against a fake sink that "plays" in real time,
+ * Session/stop interleavings for [RibbitPlayer] against a fake sink that "plays" in real time,
  * accelerated: [framesPerMs] frames are consumed per millisecond, with a bounded buffer so writes block.
  */
-class KokoroPlayerTest {
+class RibbitPlayerTest {
 
   private class FakeSink(
     override val sampleRate: Int,
@@ -58,7 +58,7 @@ class KokoroPlayerTest {
 
   private val sinks = Collections.synchronizedList(mutableListOf<FakeSink>())
   private fun player(sink: () -> FakeSink = { FakeSink(24000) }, tailMs: Long = 400) =
-    KokoroPlayer({ sink().also { sinks += it } }, tailMs)
+    RibbitPlayer({ sink().also { sinks += it } }, tailMs)
 
   @After
   fun releaseSinks() = sinks.forEach { it.release() }

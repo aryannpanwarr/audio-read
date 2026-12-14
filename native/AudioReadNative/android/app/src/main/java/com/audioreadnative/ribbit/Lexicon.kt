@@ -1,4 +1,4 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 import java.io.BufferedReader
 import java.text.Normalizer
@@ -7,9 +7,8 @@ import java.util.Locale
 /**
  * misaki's English lexicon (misaki/en.py `Lexicon`), ported rule for rule.
  *
- * Kokoro was trained on misaki phonemes, and the 7M distill has too little
- * capacity to absorb a different phonemizer: through espeak its word error rate
- * goes from 2-3% to over 30%. So this file deliberately mirrors the Python, odd
+ * Ribbit was trained on misaki phonemes, and a model this small mispronounces
+ * with any other phonemizer. So this file deliberately mirrors the Python, odd
  * corners included, rather than tidying it. Where a rule looks strange, it is
  * because misaki does it that way.
  *
@@ -455,7 +454,7 @@ internal class Lexicon(golds: Map<String, Any>, silvers: Map<String, Any>) {
       return out
     }
 
-    /** Read a dictionary written by scripts/setup-kokoro.sh. */
+    /** Read a dictionary written by scripts/setup-ribbit.sh. */
     fun readTsv(reader: BufferedReader): Map<String, Any> {
       val out = HashMap<String, Any>(200_000)
       reader.forEachLine { line ->

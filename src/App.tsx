@@ -1,11 +1,11 @@
 const REPO = 'https://github.com/aryannpanwarr/audio-read'
 const LATEST_RELEASE = `${REPO}/releases/latest`
-const VERSION = 'v1.0.1'
+const VERSION = 'v1.1.0'
 
 const features = [
   {
-    title: 'A natural voice, fully offline',
-    body: 'A 9 MB neural voice (Kokoro) runs on your phone, about 14× faster than real time on a recent phone. No network, no account. Prefer a voice from your device? Pick any installed Android voice.',
+    title: 'Natural voices, fully offline',
+    body: 'A male and a female voice, from one 9 MB neural model, run on your phone about 30× faster than real time (Snapdragon 8+ Gen 1, two cores). No network, no account. Prefer a voice from your device? Pick any installed Android voice.',
   },
   {
     title: 'Word-by-word, on the real page',
@@ -25,15 +25,13 @@ const features = [
   },
   {
     title: 'Open source',
-    body: 'Free software under the GPL-3.0. The voice pipeline, the pronunciation engine and the model export are all in the repository.',
+    body: 'Free software under the GPL-3.0. The app and its pronunciation engine are in the repository.',
   },
 ]
 
 const credits = [
-  {name: 'Kokoro-7M-Distill', href: 'https://huggingface.co/oddadmix/Kokoro-7M-Distill', note: 'voice model, Apache-2.0'},
-  {name: 'Kokoro & misaki', href: 'https://github.com/hexgrad/misaki', note: 'original voice and pronunciation, Apache-2.0'},
-  {name: 'espeak-ng', href: 'https://github.com/espeak-ng/espeak-ng', note: 'unknown words, GPL-3.0'},
-  {name: 'ONNX Runtime', href: 'https://github.com/microsoft/onnxruntime', note: 'on-device inference, MIT'},
+  {name: 'Qwen3-TTS', href: 'https://github.com/QwenLM/Qwen3-TTS', note: 'the large model the voices were distilled from'},
+  {name: 'misaki', href: 'https://github.com/hexgrad/misaki', note: 'pronunciation, Apache-2.0'},
 ]
 
 export default function App() {

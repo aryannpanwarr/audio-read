@@ -1,8 +1,8 @@
-package com.audioreadnative.kokoro
+package com.audioreadnative.ribbit
 
 /**
  * English number words, matching the Python `num2words` package that misaki
- * (and so Kokoro's training data) uses: "one thousand, eight hundred and
+ * (and so the voice's training data) uses: "one thousand, eight hundred and
  * fifty-nine", "eighteen fifty-nine" as a year, "twenty-first" as an ordinal.
  *
  * Exact punctuation matters less than it looks: the G2P splits the result on

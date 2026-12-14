@@ -10,11 +10,10 @@ nothing leaves your device.
 
 ## Features
 
-- **A natural voice, fully offline.** The built-in voice is
-  [Kokoro-7M](https://huggingface.co/oddadmix/Kokoro-7M-Distill), a 9 MB neural
-  model that runs on the phone's CPU. On a Snapdragon 8+ Gen 1 it generates
-  speech 6–14× faster than real time. You can also pick any Android
-  text-to-speech voice.
+- **Natural voices, fully offline.** A male and a female voice are built in, from
+  one 9 MB neural model (Ribbit) that runs on the phone's CPU. On a Snapdragon
+  8+ Gen 1 it generates speech about 30× faster than real time on two cores.
+  You can also pick any Android text-to-speech voice.
 - **Word-by-word highlighting on the real page.** PDFs and EPUBs are read over
   their original layout. The model reports how long each sound lasts, so the
   highlight lands on each word as it is heard. Tap anywhere to jump there.
@@ -39,19 +38,19 @@ app. Install v1.0, then uninstall the old Audio Read.
 
 ## How the voice works
 
-Everything happens on the device, in `native/AudioReadNative/android/.../kokoro/`:
+Everything happens on the device, in `native/AudioReadNative/android/.../ribbit/`:
 
 1. **Text to phonemes.** A Kotlin port of [misaki](https://github.com/hexgrad/misaki),
-   the front end Kokoro was trained with, plus [espeak-ng](https://github.com/espeak-ng/espeak-ng)
-   for names and other words not in its dictionaries.
-2. **Phonemes to speech.** Kokoro-7M runs with [ONNX Runtime](https://onnxruntime.ai) on the
-   phone's fastest cores. It outputs the audio and the duration of every phoneme,
+   the front end the voice was trained with, plus a small guesser model for names
+   and other words not in its dictionaries.
+2. **Phonemes to speech.** Ribbit, a model distilled from
+   [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS), runs on its own small C++ engine on
+   the phone's fastest cores. It outputs the audio and the duration of every phoneme,
    which drives the word highlight.
 3. **Playback.** The next sentence is generated while the current one plays, and
    the audio is written gaplessly to one stream.
 
-The model is our own ONNX export of the Apache-2.0 weights, with an added
-durations output. `scripts/kokoro-export/` rebuilds it.
+The model and its engine live in their own repository, which is not public yet.
 
 ## Repository layout
 
@@ -65,7 +64,7 @@ durations output. `scripts/kokoro-export/` rebuilds it.
 ```bash
 cd native/AudioReadNative
 npm install
-bash scripts/setup-kokoro.sh        # model, dictionaries, espeak (needs the Android NDK + SDK CMake)
+RIBBIT_DIR=<folder> bash scripts/setup-ribbit.sh   # the Ribbit model and engine, plus dictionaries
 cd android && ./gradlew assembleRelease
 ```
 
@@ -75,10 +74,6 @@ Landing page: `npm install && npm run dev` in the repository root.
 
 Audio Read is free software under the [GNU GPL v3](LICENSE). It builds on:
 
-- [Kokoro-7M-Distill](https://huggingface.co/oddadmix/Kokoro-7M-Distill) and
-  [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M): Apache-2.0
 - [misaki](https://github.com/hexgrad/misaki): Apache-2.0
-- [espeak-ng](https://github.com/espeak-ng/espeak-ng): GPL-3.0
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime): MIT
 - [React Native](https://reactnative.dev), [React Native Paper](https://reactnativepaper.com),
   [pdfbox-android](https://github.com/TomRoush/PdfBox-Android): MIT / Apache-2.0
